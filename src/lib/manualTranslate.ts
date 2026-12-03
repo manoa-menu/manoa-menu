@@ -1,3 +1,4 @@
+import { patchCcTranslatedMenu } from '@/lib/ccTranslation';
 import { MenuResponse, DayMenu } from '@/types/menuTypes';
 
 const jpDaysOfWeek = ['月曜日', '火曜日', '水曜日', '木曜日', '金曜日'];
@@ -62,5 +63,18 @@ const jpManualReplace = (original: MenuResponse): MenuResponse => ({
   weekOne: original.weekOne.map(replaceDayMenu),
   weekTwo: (original.weekTwo ?? []).map(replaceDayMenu),
 });
+
+/** Legacy replacements run first; saved corrections are written back afterward. */
+export function applyJapaneseRulesPreservingCorrections(
+  englishMenu: DayMenu[],
+  translatedMenu: DayMenu[],
+  corrections: Map<string, string>,
+): DayMenu[] {
+  const ruled = jpManualReplace({ weekOne: translatedMenu, weekTwo: [] }).weekOne;
+  if (corrections.size === 0) {
+    return ruled;
+  }
+  return patchCcTranslatedMenu(englishMenu, ruled, corrections) ?? ruled;
+}
 
 export default jpManualReplace;

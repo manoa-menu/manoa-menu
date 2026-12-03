@@ -19,6 +19,7 @@ import {
   patchCcTranslatedMenu,
 } from '@/lib/ccTranslation';
 import { attachCcEnglishSources, attachSdxEnglishNames } from '@/lib/englishSource';
+import type { StoredMenuPatchResult } from '@/lib/translationReviewShared';
 import { DayMenu, FilteredSodexoMeal, Location } from '@/types/menuTypes';
 import {
   lookupTranslation,
@@ -125,29 +126,11 @@ export async function withSdxTranslationLock<T>(
   }
 }
 
-export async function getCachedSdxTranslations(
-  language: string,
+export function cachedTranslationMapFromRows(
+  rows: Array<{ sourceText: string; translatedText: string }>,
   sourceStrings: string[],
-): Promise<Map<string, string>> {
+): Map<string, string> {
   const translations = new Map<string, string>();
-  if (sourceStrings.length === 0) {
-    return translations;
-  }
-
-  await dedupeSdxStringTranslations();
-
-  const hashes = [...new Set(sourceStrings.map(hashSource))];
-  const rows = await prisma.sdxStringTranslation.findMany({
-    where: {
-      language,
-      sourceHash: { in: hashes },
-    },
-    select: {
-      sourceText: true,
-      translatedText: true,
-    },
-  });
-
   rows.forEach((row) => {
     if (row.translatedText.trim()) {
       translations.set(row.sourceText, row.translatedText);
@@ -163,6 +146,50 @@ export async function getCachedSdxTranslations(
   });
 
   return translations;
+}
+
+async function readSdxTranslationRows(
+  language: string,
+  sourceStrings: string[],
+  correctedOnly: boolean,
+): Promise<Array<{ sourceText: string; translatedText: string }>> {
+  await dedupeSdxStringTranslations();
+
+  const hashes = [...new Set(sourceStrings.map(hashSource))];
+  return prisma.sdxStringTranslation.findMany({
+    where: {
+      language,
+      sourceHash: { in: hashes },
+      ...(correctedOnly ? { isCorrected: true } : {}),
+    },
+    select: {
+      sourceText: true,
+      translatedText: true,
+    },
+  });
+}
+
+export async function getCachedSdxTranslations(
+  language: string,
+  sourceStrings: string[],
+): Promise<Map<string, string>> {
+  if (sourceStrings.length === 0) {
+    return new Map();
+  }
+  const rows = await readSdxTranslationRows(language, sourceStrings, false);
+  return cachedTranslationMapFromRows(rows, sourceStrings);
+}
+
+/** Reviewer corrections only. Uncorrected AI text stays subject to legacy rules. */
+export async function getCorrectedSdxTranslations(
+  language: string,
+  sourceStrings: string[],
+): Promise<Map<string, string>> {
+  if (sourceStrings.length === 0) {
+    return new Map();
+  }
+  const rows = await readSdxTranslationRows(language, sourceStrings, true);
+  return cachedTranslationMapFromRows(rows, sourceStrings);
 }
 
 export async function saveSdxTranslations(
@@ -398,8 +425,13 @@ export async function refreshPendingSdxDays<T extends {
   days: T[],
   language: string,
   location: Location,
+  staleDates?: ReadonlySet<string>,
 ): Promise<T[]> {
   await Promise.all(days.map(async (day) => {
+    if (staleDates?.has(day.date)) {
+      day.meals = [];
+      return;
+    }
     const cachedMenu = await getSdxMenu(day.date, language, location);
     const dayMenu = cachedMenu
       ? (cachedMenu.menu as unknown as FilteredSodexoMeal[]) || []
@@ -500,82 +532,161 @@ export async function overlayCcMenuWithCorrections(
   return attachCcEnglishSources(next, englishMenu);
 }
 
+type MenuPatchTally = {
+  updated: number;
+  failed: number;
+};
+
+type StoredMenuClient = {
+  gatewayMenus: {
+    findMany(args: unknown): Promise<Array<{ id?: number; date: string; menu: unknown }>>;
+    update(args: { where: { id: number }; data: { menu: Prisma.InputJsonValue } }): Promise<unknown>;
+  };
+  haleAlohaMenus: {
+    findMany(args: unknown): Promise<Array<{ id?: number; date: string; menu: unknown }>>;
+    update(args: { where: { id: number }; data: { menu: Prisma.InputJsonValue } }): Promise<unknown>;
+  };
+  campusCenterMenus: {
+    findMany(args: unknown): Promise<Array<{ id: number; week_of: string; menu: unknown }>>;
+    update(args: { where: { id: number }; data: { menu: Prisma.InputJsonValue } }): Promise<unknown>;
+  };
+};
+
+function logStoredMenuUpdateFailure(
+  location: 'GW' | 'HA' | 'CC',
+  id: number,
+  label: string,
+  error: unknown,
+): void {
+  console.error(
+    `[translation review] Failed to update stored ${location} menu id=${id} (${label})`,
+    error,
+  );
+}
+
 /** Write a correction into stored weekly menus so current and later weeks stay in sync. */
 export async function persistTranslationToStoredMenus(
   language: string,
   sourceText: string,
   translatedText: string,
-): Promise<void> {
+  db: StoredMenuClient = prisma as unknown as StoredMenuClient,
+): Promise<StoredMenuPatchResult> {
   const correction = new Map([[sourceText, translatedText]]);
   const fromDate = getCurrentWeekOf();
   const dateFilter = { date: { gte: fromDate } };
   const weekFilter = { week_of: { gte: fromDate } };
+  const tally: MenuPatchTally = { updated: 0, failed: 0 };
 
-  const [gwTranslated, gwEnglish, haTranslated, haEnglish, ccTranslated, ccEnglish] = await Promise.all([
-    prisma.gatewayMenus.findMany({
-      where: { language, ...dateFilter },
-      select: { id: true, date: true, menu: true },
-    }),
-    prisma.gatewayMenus.findMany({
-      where: { language: 'English', ...dateFilter },
-      select: { date: true, menu: true },
-    }),
-    prisma.haleAlohaMenus.findMany({
-      where: { language, ...dateFilter },
-      select: { id: true, date: true, menu: true },
-    }),
-    prisma.haleAlohaMenus.findMany({
-      where: { language: 'English', ...dateFilter },
-      select: { date: true, menu: true },
-    }),
-    prisma.campusCenterMenus.findMany({
-      where: { language, ...weekFilter },
-      select: { id: true, week_of: true, menu: true },
-    }),
-    prisma.campusCenterMenus.findMany({
-      where: { language: 'English', ...weekFilter },
-      select: { week_of: true, menu: true },
-    }),
-  ]);
+  let gwTranslated: Array<{ id?: number; date: string; menu: unknown }>;
+  let gwEnglish: Array<{ date: string; menu: unknown }>;
+  let haTranslated: Array<{ id?: number; date: string; menu: unknown }>;
+  let haEnglish: Array<{ date: string; menu: unknown }>;
+  let ccTranslated: Array<{ id: number; week_of: string; menu: unknown }>;
+  let ccEnglish: Array<{ week_of: string; menu: unknown }>;
+
+  try {
+    [gwTranslated, gwEnglish, haTranslated, haEnglish, ccTranslated, ccEnglish] = await Promise.all([
+      db.gatewayMenus.findMany({
+        where: { language, ...dateFilter },
+        select: { id: true, date: true, menu: true },
+      }),
+      db.gatewayMenus.findMany({
+        where: { language: 'English', ...dateFilter },
+        select: { date: true, menu: true },
+      }),
+      db.haleAlohaMenus.findMany({
+        where: { language, ...dateFilter },
+        select: { id: true, date: true, menu: true },
+      }),
+      db.haleAlohaMenus.findMany({
+        where: { language: 'English', ...dateFilter },
+        select: { date: true, menu: true },
+      }),
+      db.campusCenterMenus.findMany({
+        where: { language, ...weekFilter },
+        select: { id: true, week_of: true, menu: true },
+      }),
+      db.campusCenterMenus.findMany({
+        where: { language: 'English', ...weekFilter },
+        select: { week_of: true, menu: true },
+      }),
+    ]);
+  } catch (error) {
+    console.error(
+      `[translation review] Correction for ${language} was saved, but stored menus `
+      + `could not be read and were not updated. Source: ${sourceText}`,
+      error,
+    );
+    return { updated: 0, failed: 0, lookupFailed: true };
+  }
 
   const patchSdx = async (
-    translatedRows: Array<{ id: number; date: string; menu: unknown }>,
+    location: 'GW' | 'HA',
+    translatedRows: Array<{ id?: number; date: string; menu: unknown }>,
     englishByDate: Map<string, unknown>,
     updateMenu: (id: number, menu: Prisma.InputJsonValue) => Promise<unknown>,
   ) => {
     await Promise.all(translatedRows.map(async (row) => {
-      const english = englishByDate.get(row.date);
-      const current = Array.isArray(row.menu) ? row.menu : [];
-      const next = patchSdxTranslatedMenu(english, current, correction);
-      if (!next || JSON.stringify(current) === JSON.stringify(next)) {
+      const id = row.id;
+      if (id == null) {
         return;
       }
-      await updateMenu(row.id, next as unknown as Prisma.InputJsonValue);
+      try {
+        const english = englishByDate.get(row.date);
+        const current = Array.isArray(row.menu) ? row.menu : [];
+        const next = patchSdxTranslatedMenu(english, current, correction);
+        if (!next || JSON.stringify(current) === JSON.stringify(next)) {
+          return;
+        }
+        await updateMenu(id, next as unknown as Prisma.InputJsonValue);
+        tally.updated += 1;
+      } catch (error) {
+        tally.failed += 1;
+        logStoredMenuUpdateFailure(location, id, row.date, error);
+      }
     }));
   };
 
+  const ccEnglishByWeek = new Map(ccEnglish.map((row) => [row.week_of, row.menu]));
   await Promise.all([
-    patchSdx(gwTranslated, menuByDate(gwEnglish), (id, menu) => prisma.gatewayMenus.update({
+    patchSdx('GW', gwTranslated, menuByDate(gwEnglish), (id, menu) => db.gatewayMenus.update({
       where: { id },
       data: { menu },
     })),
-    patchSdx(haTranslated, menuByDate(haEnglish), (id, menu) => prisma.haleAlohaMenus.update({
+    patchSdx('HA', haTranslated, menuByDate(haEnglish), (id, menu) => db.haleAlohaMenus.update({
       where: { id },
       data: { menu },
+    })),
+    Promise.all(ccTranslated.map(async (row) => {
+      try {
+        const english = ccEnglishByWeek.get(row.week_of);
+        const current = Array.isArray(row.menu) ? row.menu : [];
+        const patched = patchCcTranslatedMenu(english, current, correction);
+        if (!patched || JSON.stringify(current) === JSON.stringify(patched)) {
+          return;
+        }
+        await db.campusCenterMenus.update({
+          where: { id: row.id },
+          data: { menu: patched as unknown as Prisma.InputJsonValue },
+        });
+        tally.updated += 1;
+      } catch (error) {
+        tally.failed += 1;
+        logStoredMenuUpdateFailure('CC', row.id, `week ${row.week_of}`, error);
+      }
     })),
   ]);
 
-  const ccEnglishByWeek = new Map(ccEnglish.map((row) => [row.week_of, row.menu]));
-  await Promise.all(ccTranslated.map(async (row) => {
-    const english = ccEnglishByWeek.get(row.week_of);
-    const current = Array.isArray(row.menu) ? row.menu : [];
-    const patched = patchCcTranslatedMenu(english, current, correction);
-    if (!patched || JSON.stringify(current) === JSON.stringify(patched)) {
-      return;
-    }
-    await prisma.campusCenterMenus.update({
-      where: { id: row.id },
-      data: { menu: patched as unknown as Prisma.InputJsonValue },
-    });
-  }));
+  if (tally.failed > 0) {
+    console.error(
+      `[translation review] Correction for ${language} was saved, but ${tally.failed} `
+      + `stored menu(s) were not updated (${tally.updated} updated). Source: ${sourceText}`,
+    );
+  }
+
+  return {
+    updated: tally.updated,
+    failed: tally.failed,
+    lookupFailed: false,
+  };
 }

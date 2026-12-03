@@ -60,6 +60,26 @@ export function parseTranslationSort(value: string | null | undefined): Translat
   return 'text';
 }
 
+export type StoredMenuPatchResult = {
+  updated: number;
+  failed: number;
+  lookupFailed: boolean;
+};
+
+/** Shown when a saved correction did not land on every cached menu. */
+export function storedMenuPatchWarning(
+  patch: StoredMenuPatchResult | null | undefined,
+): string | null {
+  if (!patch || (!patch.lookupFailed && patch.failed === 0)) {
+    return null;
+  }
+  if (patch.lookupFailed) {
+    return 'Saved the correction, but cached menus could not be updated.';
+  }
+  const noun = patch.failed === 1 ? 'menu' : 'menus';
+  return `Saved the correction, but ${patch.failed} cached ${noun} could not be updated.`;
+}
+
 export function parseTranslationLocation(value: string | null | undefined): TranslationReviewLocation {
   if (!value) {
     return 'all';

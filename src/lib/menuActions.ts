@@ -7,10 +7,11 @@ import { parseCCMenuFromPDF, translateCcStrings } from '../app/utils/api/openai'
 import { getCurrentWeekOf, getNextWeekOf } from './dateFunctions';
 import { applyCcTranslations, collectCcTranslatableStrings } from './ccTranslation';
 import { attachCcEnglishSources } from './englishSource';
-import jpManualReplace from './manualTranslate';
+import { applyJapaneseRulesPreservingCorrections } from './manualTranslate';
 import { buildSdxTranslationMap } from './sdxTranslation';
 import {
   ensureSdxTranslationCacheBackfilled,
+  getCorrectedSdxTranslations,
   overlayCcMenuWithCorrections,
   translateSdxStringsCached,
   withSdxTranslationLock,
@@ -266,6 +267,23 @@ Return ONLY valid JSON with the "translations" array.
 \n`
 );
 
+async function loadJapaneseCorrections(
+  englishMenus: DayMenu[][],
+): Promise<Map<string, string> | null> {
+  try {
+    return await getCorrectedSdxTranslations(
+      'Japanese',
+      englishMenus.flatMap((menu) => collectCcTranslatableStrings(menu)),
+    );
+  } catch (error) {
+    console.error(
+      '[manualTranslate] Could not load saved Japanese corrections; skipping legacy replacements',
+      error,
+    );
+    return null;
+  }
+}
+
 async function finalizeCcMenu(
   englishMenu: DayMenu[],
   translatedMenu: DayMenu[],
@@ -273,7 +291,10 @@ async function finalizeCcMenu(
 ): Promise<DayMenu[]> {
   let next = await overlayCcMenuWithCorrections(englishMenu, translatedMenu, language);
   if (language === 'Japanese') {
-    next = jpManualReplace({ weekOne: next, weekTwo: [] }).weekOne;
+    const corrections = await loadJapaneseCorrections([englishMenu]);
+    if (corrections) {
+      next = applyJapaneseRulesPreservingCorrections(englishMenu, next, corrections);
+    }
     // Manual replace rebuilds day objects; re-attach English underlines.
     next = attachCcEnglishSources(next, englishMenu);
   }
@@ -384,9 +405,22 @@ async function loadCCMenu(language: string): Promise<DayMenu[]> {
       let weekTwo = applyCcTranslations(englishMenuFromDb.weekTwo ?? [], translationMap);
 
       if (language === 'Japanese') {
-        const replaced = jpManualReplace({ weekOne, weekTwo });
-        weekOne = replaced.weekOne;
-        weekTwo = replaced.weekTwo ?? [];
+        const corrections = await loadJapaneseCorrections([
+          englishMenuFromDb.weekOne,
+          englishMenuFromDb.weekTwo ?? [],
+        ]);
+        if (corrections) {
+          weekOne = applyJapaneseRulesPreservingCorrections(
+            englishMenuFromDb.weekOne,
+            weekOne,
+            corrections,
+          );
+          weekTwo = applyJapaneseRulesPreservingCorrections(
+            englishMenuFromDb.weekTwo ?? [],
+            weekTwo,
+            corrections,
+          );
+        }
       }
 
       await insertCCMenu(weekOne, Location.CAMPUS_CENTER, language, currentWeekOf);

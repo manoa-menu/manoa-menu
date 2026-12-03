@@ -23,6 +23,7 @@ import {
 } from '@/lib/translationOccurrences';
 import { translationSourceKey } from '@/lib/translationSource';
 import type {
+  StoredMenuPatchResult,
   TranslationReviewKind,
   TranslationReviewLanguage,
   TranslationReviewLocation,
@@ -31,6 +32,10 @@ import type {
   TranslationReviewStatus,
   TranslationStringKind,
 } from '@/lib/translationReviewShared';
+
+export type SavedTranslationResult = TranslationReviewRow & {
+  storedMenuPatch: StoredMenuPatchResult;
+};
 
 export {
   TRANSLATION_REVIEW_LANGUAGES,
@@ -431,7 +436,7 @@ export async function saveTranslationCorrection(options: {
   id: number;
   translatedText: string;
   correctedBy?: string | null;
-}): Promise<TranslationReviewRow> {
+}): Promise<SavedTranslationResult> {
   const translatedText = options.translatedText.trim();
   if (!translatedText) {
     throw new Error('Translation cannot be empty.');
@@ -448,13 +453,16 @@ export async function saveTranslationCorrection(options: {
     },
   });
 
-  try {
-    await persistTranslationToStoredMenus(row.language, row.sourceText, row.translatedText);
-  } catch (error) {
-    console.warn('[translation review] Saved correction but failed to patch stored menus', error);
-  }
+  const storedMenuPatch = await persistTranslationToStoredMenus(
+    row.language,
+    row.sourceText,
+    row.translatedText,
+  );
 
-  return decorateReviewRow(row, await loadTranslationMenuIndex());
+  return {
+    ...decorateReviewRow(row, await loadTranslationMenuIndex()),
+    storedMenuPatch,
+  };
 }
 
 export async function getTranslationReviewRow(id: number): Promise<TranslationReviewRow | null> {
@@ -467,7 +475,7 @@ export async function getTranslationReviewRow(id: number): Promise<TranslationRe
   return decorateReviewRow(row, await loadTranslationMenuIndex());
 }
 
-export async function resetTranslationToAi(id: number): Promise<TranslationReviewRow> {
+export async function resetTranslationToAi(id: number): Promise<SavedTranslationResult> {
   const existing = await prisma.sdxStringTranslation.findUnique({
     where: { id },
   });
@@ -485,11 +493,14 @@ export async function resetTranslationToAi(id: number): Promise<TranslationRevie
     },
   });
 
-  try {
-    await persistTranslationToStoredMenus(row.language, row.sourceText, row.translatedText);
-  } catch (error) {
-    console.warn('[translation review] Reset translation but failed to patch stored menus', error);
-  }
+  const storedMenuPatch = await persistTranslationToStoredMenus(
+    row.language,
+    row.sourceText,
+    row.translatedText,
+  );
 
-  return decorateReviewRow(row, await loadTranslationMenuIndex());
+  return {
+    ...decorateReviewRow(row, await loadTranslationMenuIndex()),
+    storedMenuPatch,
+  };
 }
