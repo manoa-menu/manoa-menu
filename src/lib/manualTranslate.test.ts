@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import jpManualReplace from './manualTranslate';
+import jpManualReplace, { applyJapaneseRulesPreservingCorrections } from './manualTranslate';
 import type { DayMenu, MenuResponse } from '../types/menuTypes';
 
 const makeDayMenu = (plateLunch: string[], grabAndGo: string[]): DayMenu => ({
@@ -127,5 +127,48 @@ describe('jpManualReplace', () => {
 
     assert.equal(result.weekOne[0].plateLunch[0], 'Regular plate lunch');
     assert.equal(result.weekOne[0].grabAndGo[0], 'Regular grab and go');
+  });
+
+  it('rewrites an uncorrected donburi string with the legacy bowl rule', () => {
+    const result = applyJapaneseRulesPreservingCorrections(
+      [makeDayMenu(['Chicken Donburi'], [])],
+      [makeDayMenu(['鶏丼'], [])],
+      new Map(),
+    );
+
+    assert.equal(result[0].plateLunch[0], '鶏ボウル');
+    assert.equal(result[0].name, '月曜日');
+  });
+
+  it('serves a saved correction such as 鶏丼 exactly', () => {
+    const english = [makeDayMenu(
+      ['Chicken Donburi', 'Chicken Bowl'],
+      ['Tater Tots'],
+    )];
+    const corrections = new Map([['Chicken Donburi', '鶏丼']]);
+    const freshTranslation = [makeDayMenu(['鶏丼', 'チキン丼'], ['テイタートッツ'])];
+    const cachedMenu = [makeDayMenu(['鶏ボウル', 'チキン丼'], ['テイタートッツ'])];
+
+    const fromNew = applyJapaneseRulesPreservingCorrections(
+      english,
+      freshTranslation,
+      corrections,
+    );
+    const fromCache = applyJapaneseRulesPreservingCorrections(
+      english,
+      cachedMenu,
+      corrections,
+    );
+
+    assert.equal(fromNew[0].plateLunch[0], '鶏丼');
+    assert.equal(fromCache[0].plateLunch[0], '鶏丼');
+    assert.equal(fromNew[0].plateLunch[1], 'チキンボウル');
+    assert.equal(fromCache[0].plateLunch[1], 'チキンボウル');
+    assert.equal(fromNew[0].grabAndGo[0], 'ポテトフライド');
+    assert.equal(fromCache[0].grabAndGo[0], 'ポテトフライド');
+    assert.equal(fromNew[0].name, '月曜日');
+    assert.equal(fromCache[0].name, '月曜日');
+    assert.equal(fromNew[0].specialMessage, 'Closed for holiday');
+    assert.equal(fromCache[0].specialMessage, 'Closed for holiday');
   });
 });

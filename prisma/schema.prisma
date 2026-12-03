@@ -46,6 +46,7 @@ model GatewayMenus {
   location   Location  @default(GATEWAY)
   menu       Json      @default("[]")
   language   String    @default("English")
+  liveCheckAfter DateTime?
 }
 
 model HaleAlohaMenus {
@@ -54,6 +55,7 @@ model HaleAlohaMenus {
   location   Location  @default(HALE_ALOHA)
   menu       Json      @default("[]")
   language   String    @default("English")
+  liveCheckAfter DateTime?
 }
 
 enum Location {

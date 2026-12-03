@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { readUpstream, singleFlight } from '@/lib/upstreamFetch';
 import { fetchSdxWithFallbacks, parseSdxMeals } from '@/lib/sdxMenuSource';
 
@@ -9,8 +9,20 @@ import {
 } from '@/types/menuTypes';
 
 import { translateSdxStrings } from '@/app/utils/api/openai';
-import { getSdxMenu, insertSdxMenu } from '@/lib/dbActions';
-import { getCurrentWeekDates } from '@/lib/dateFunctions';
+import {
+  deleteTranslatedSdxMenus,
+  getSdxMenu,
+  insertSdxMenu,
+  markSdxEnglishMenuChecked,
+  replaceSdxMenu,
+} from '@/lib/dbActions';
+import { getCurrentDayOf, getCurrentWeekDates } from '@/lib/dateFunctions';
+import {
+  loadFreshSdxMenu,
+  sdxFutureMenuPlan,
+  type FreshSdxMenu,
+  type StoredSdxMenu,
+} from '@/lib/sdxMenuFreshness';
 import {
   applySdxTranslations,
   buildSdxTranslationMap,
@@ -85,7 +97,7 @@ SPECIAL CASES
 Return ONLY the JSON object with the translations array.\n`
 );
 
-const shareEnglishFetch = singleFlight<FilteredSodexoMeal[]>();
+const shareEnglishFetch = singleFlight<FreshSdxMenu>();
 
 type ResolvedDay = {
   date: string;
@@ -172,44 +184,88 @@ export async function GET(req: NextRequest) {
     }
   };
 
-  const fetchEnglishSdxMenu = (day: string): Promise<FilteredSodexoMeal[]> =>
-    shareEnglishFetch(`${location}:${day}`, async () => {
-      const cached = await readCachedMenu(day, 'English');
-      if (cached.length) return cached;
-      const meals = await fetchSdxWithFallbacks(menuApiUrls, refreshMenuApiUrlsFromPage,
-        apiUrl => fetchMealsFromApi(day, apiUrl));
-      if (meals.length) {
-        try {
-          await insertSdxMenu(meals, locationOption, 'English', day);
-        } catch {
-          console.warn('[sdx-menu] Cache write failed; serving the fetched menu');
-        }
-      }
-      return meals;
-    });
+  const today = getCurrentDayOf();
+  const now = new Date();
+  const refreshedEnglishDays = new Set<string>();
+
+  const checkKeyFor = (day: string) => `${locationOption}:${day}`;
+
+  const readStoredEnglish = async (day: string): Promise<StoredSdxMenu> => {
+    const row = await getSdxMenu(day, 'English', locationOption);
+    return {
+      meals: row ? parseSdxMeals(row.menu) : [],
+      liveCheckAfter: row?.liveCheckAfter ?? null,
+    };
+  };
+
+  const fetchEnglishSdxMenu = (day: string): Promise<FreshSdxMenu> =>
+    shareEnglishFetch(`${location}:${day}`, () => loadFreshSdxMenu({
+      day,
+      today,
+      now,
+      checkKey: checkKeyFor(day),
+      readCached: () => readStoredEnglish(day),
+      rememberCheck: (until) => markSdxEnglishMenuChecked(day, locationOption, until),
+      fetchLive: () => fetchSdxWithFallbacks(
+        menuApiUrls,
+        refreshMenuApiUrlsFromPage,
+        (apiUrl) => fetchMealsFromApi(day, apiUrl),
+      ),
+      writeEnglish: async (meals) => {
+        await replaceSdxMenu(meals, locationOption, 'English', day);
+        console.log(`[sdx-menu] Updated ${location} English menu for ${day}`);
+      },
+      clearTranslations: () => deleteTranslatedSdxMenus(day, locationOption),
+    }));
 
   const currentWeekDates = getCurrentWeekDates();
 
   const resolvedDays: ResolvedDay[] = await Promise.all(
     currentWeekDates.map(async (day): Promise<ResolvedDay> => {
       try {
-        console.log(`Attempting to get menu for ${day} from database`);
+        console.log(`Loading ${location} menu for ${day}`);
 
-        if (language !== 'English') {
-          const dayMenu = await readCachedMenu(day, language);
-          if (dayMenu.length) return { date: day, meals: dayMenu };
+        let english: FreshSdxMenu;
+        if (day > today) {
+          let stored: StoredSdxMenu | null = null;
+          try {
+            stored = await readStoredEnglish(day);
+          } catch {
+            console.warn(`[sdx-menu] Stored menu for ${day} could not be read; checking Sodexo`);
+          }
+          const plan = stored
+            ? sdxFutureMenuPlan(day, today, stored, now, checkKeyFor(day))
+            : 'fetch-now';
+          if (plan === 'refresh-later') {
+            after(() => {
+              fetchEnglishSdxMenu(day).catch(() => {
+                console.warn(`[sdx-menu] Background refresh failed for ${location} ${day}`);
+              });
+            });
+          }
+          english = stored && plan !== 'fetch-now'
+            ? { meals: stored.meals, translationsCleared: false }
+            : await fetchEnglishSdxMenu(day);
+        } else {
+          english = await fetchEnglishSdxMenu(day);
         }
-
-        const englishMenu = await fetchEnglishSdxMenu(day);
+        if (english.translationsCleared) {
+          refreshedEnglishDays.add(day);
+        }
 
         if (language.toLowerCase() === 'english') {
           return {
             date: day,
-            meals: englishMenu,
+            meals: english.meals,
           };
         }
 
-        if (englishMenu.length === 0) {
+        if (!english.translationsCleared) {
+          const dayMenu = await readCachedMenu(day, language);
+          if (dayMenu.length) return { date: day, meals: dayMenu };
+        }
+
+        if (english.meals.length === 0) {
           console.log(`Skipping blank ${language} menu for ${day} (location closed / no meals)`);
           return {
             date: day,
@@ -220,7 +276,7 @@ export async function GET(req: NextRequest) {
         return {
           date: day,
           meals: [],
-          englishMenu,
+          englishMenu: english.meals,
         };
       } catch (error) {
         console.error(`Error fetching menu for ${day}:`, error);
@@ -246,6 +302,7 @@ export async function GET(req: NextRequest) {
           pendingTranslations,
           language,
           locationOption,
+          refreshedEnglishDays,
         );
         if (stillPending.length === 0) {
           console.log(`Another request already translated ${language} ${locationOption} for this week`);
@@ -278,7 +335,10 @@ export async function GET(req: NextRequest) {
             const translatedMenu = applySdxTranslations(day.englishMenu ?? [], translationMap);
             day.meals = translatedMenu;
             try {
-              await insertSdxMenu(translatedMenu, locationOption, language, day.date);
+              const saveTranslatedMenu = refreshedEnglishDays.has(day.date)
+                ? replaceSdxMenu
+                : insertSdxMenu;
+              await saveTranslatedMenu(translatedMenu, locationOption, language, day.date);
             } catch {
               console.warn('[sdx-menu] Could not cache translated menu');
             }

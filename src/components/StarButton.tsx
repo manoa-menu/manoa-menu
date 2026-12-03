@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { StarFill, Star } from 'react-bootstrap-icons';
 import { Button, Modal } from 'react-bootstrap';
 import { useSession } from 'next-auth/react';
@@ -17,11 +17,12 @@ const StarButton: React.FC<StarButtonProps> = ({ item, isStarred: initialIsStarr
   const { data: session } = useSession();
   const userId = (session?.user as { id: number })?.id;
   const [isStarred, setIsStarred] = useState(initialIsStarred);
+  const [seenStarred, setSeenStarred] = useState(initialIsStarred);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
+  if (seenStarred !== initialIsStarred) {
+    setSeenStarred(initialIsStarred);
     setIsStarred(initialIsStarred);
-  }, [initialIsStarred]);
+  }
 
   const handleToggle = async () => {
     setLoading(true);

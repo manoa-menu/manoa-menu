@@ -23,6 +23,27 @@ export type TranslationCachePurgeResult = {
   matchedEnglishStrings: number;
 };
 
+type PurgeCount = { count: number };
+
+type TranslationPurgeClient = {
+  gatewayMenus: {
+    findMany(args: unknown): Promise<Array<{ menu: unknown }>>;
+    deleteMany(args: unknown): Promise<PurgeCount>;
+  };
+  haleAlohaMenus: {
+    findMany(args: unknown): Promise<Array<{ menu: unknown }>>;
+    deleteMany(args: unknown): Promise<PurgeCount>;
+  };
+  campusCenterMenus: {
+    findMany(args: unknown): Promise<Array<{ menu: unknown }>>;
+    deleteMany(args: unknown): Promise<PurgeCount>;
+  };
+  sdxStringTranslation: {
+    deleteMany(args: unknown): Promise<PurgeCount>;
+  };
+  $transaction(operations: Array<Promise<PurgeCount>>): Promise<PurgeCount[]>;
+};
+
 function weekOfForDate(isoDate: string): string | null {
   if (!isIsoDate(isoDate)) {
     return null;
@@ -102,6 +123,7 @@ export async function listTranslationCacheWeeks(): Promise<string[]> {
 
 export async function purgeTranslationCache(
   scope: TranslationCachePurgeScope,
+  db: TranslationPurgeClient = prisma as unknown as TranslationPurgeClient,
 ): Promise<TranslationCachePurgeResult> {
   const dates = Array.from({ length: 7 }, (_, index) => shiftIsoDate(scope.weekOf, index));
   const nextWeekOf = shiftIsoDate(scope.weekOf, 7);
@@ -111,19 +133,19 @@ export async function purgeTranslationCache(
 
   const [gatewayEnglish, haleAlohaEnglish, campusCenterEnglish] = await Promise.all([
     includeGateway
-      ? prisma.gatewayMenus.findMany({
+      ? db.gatewayMenus.findMany({
         where: { language: 'English', date: { in: dates } },
         select: { menu: true },
       })
       : [],
     includeHaleAloha
-      ? prisma.haleAlohaMenus.findMany({
+      ? db.haleAlohaMenus.findMany({
         where: { language: 'English', date: { in: dates } },
         select: { menu: true },
       })
       : [],
     includeCampusCenter
-      ? prisma.campusCenterMenus.findMany({
+      ? db.campusCenterMenus.findMany({
         where: { language: 'English', week_of: { in: [scope.weekOf, nextWeekOf] } },
         select: { menu: true },
       })
@@ -148,10 +170,10 @@ export async function purgeTranslationCache(
 
   const translatedLanguages = scope.languages.filter((language) => language !== 'English');
   const sourceHashes = [...sourceStrings].map(hashSdxSource);
-  const operations = [];
+  const operations: Array<Promise<PurgeCount>> = [];
 
   if (includeGateway) {
-    operations.push(prisma.gatewayMenus.deleteMany({
+    operations.push(db.gatewayMenus.deleteMany({
       where: {
         language: { in: scope.languages },
         date: { in: dates },
@@ -159,7 +181,7 @@ export async function purgeTranslationCache(
     }));
   }
   if (includeHaleAloha) {
-    operations.push(prisma.haleAlohaMenus.deleteMany({
+    operations.push(db.haleAlohaMenus.deleteMany({
       where: {
         language: { in: scope.languages },
         date: { in: dates },
@@ -167,7 +189,7 @@ export async function purgeTranslationCache(
     }));
   }
   if (includeCampusCenter) {
-    operations.push(prisma.campusCenterMenus.deleteMany({
+    operations.push(db.campusCenterMenus.deleteMany({
       where: {
         language: { in: scope.languages },
         week_of: { in: [scope.weekOf, nextWeekOf] },
@@ -177,15 +199,16 @@ export async function purgeTranslationCache(
 
   const menuOperationCount = operations.length;
   if (sourceHashes.length > 0 && translatedLanguages.length > 0) {
-    operations.push(prisma.sdxStringTranslation.deleteMany({
+    operations.push(db.sdxStringTranslation.deleteMany({
       where: {
         language: { in: translatedLanguages },
         sourceHash: { in: sourceHashes },
+        isCorrected: false,
       },
     }));
   }
 
-  const results = await prisma.$transaction(operations);
+  const results = await db.$transaction(operations);
   const deletedMenuRows = results
     .slice(0, menuOperationCount)
     .reduce((total, result) => total + result.count, 0);

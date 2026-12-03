@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -9,6 +8,8 @@ import {
 
 import {
   TRANSLATION_REVIEW_LOCATIONS,
+  storedMenuPatchWarning,
+  type StoredMenuPatchResult,
   type TranslationReviewKind,
   type TranslationReviewLanguage,
   type TranslationReviewLocation,
@@ -217,15 +218,19 @@ export default function TranslationReview({ reviewer, initialLanguage }: Props) 
   const [savingId, setSavingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedQuery(query.trim()), 300);
     return () => window.clearTimeout(timeout);
   }, [query]);
 
-  useEffect(() => {
+  const filterKey = `${language}|${status}|${kind}|${location}|${sort}|${debouncedQuery}`;
+  const [pageFilterKey, setPageFilterKey] = useState(filterKey);
+  if (pageFilterKey !== filterKey) {
+    setPageFilterKey(filterKey);
     setPage(1);
-  }, [language, status, kind, location, sort, debouncedQuery]);
+  }
 
   const listUrl = useMemo(() => {
     const params = new URLSearchParams({
@@ -242,27 +247,45 @@ export default function TranslationReview({ reviewer, initialLanguage }: Props) 
     return `/api/translations?${params.toString()}`;
   }, [language, status, kind, location, sort, page, debouncedQuery]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(listUrl, { cache: 'no-store' });
-      if (!response.ok) {
-        throw new Error('Could not load translations.');
-      }
-      const payload = await response.json() as ListResponse;
-      setData(payload);
-      setDrafts((current) => mergeTranslationDrafts(current, payload.rows));
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Could not load translations.');
-    } finally {
-      setLoading(false);
-    }
-  }, [listUrl]);
-
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    const run = async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetch(listUrl, { cache: 'no-store' });
+        if (!response.ok) {
+          throw new Error('Could not load translations.');
+        }
+        const payload = await response.json() as ListResponse;
+        if (cancelled) {
+          return;
+        }
+        setData(payload);
+        setDrafts((current) => mergeTranslationDrafts(current, payload.rows));
+      } catch (loadError) {
+        if (cancelled) {
+          return;
+        }
+        const message = loadError instanceof Error
+          ? loadError.message
+          : 'Could not load translations.';
+        setError(message);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [listUrl, reloadKey]);
 
   const saveRow = async (row: TranslationReviewRow, resetToAi = false) => {
     setSavingId(row.id);
@@ -283,7 +306,9 @@ export default function TranslationReview({ reviewer, initialLanguage }: Props) 
         const payload = await response.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error || 'Could not save translation.');
       }
-      const saved = await response.json() as TranslationReviewRow;
+      const saved = await response.json() as TranslationReviewRow & {
+        storedMenuPatch?: StoredMenuPatchResult;
+      };
       setData((current) => (
         current ? applySavedReviewRow(current, saved, row, status) : current
       ));
@@ -297,6 +322,10 @@ export default function TranslationReview({ reviewer, initialLanguage }: Props) 
         }
         return { ...current, [saved.id]: saved.translatedText };
       });
+      const warning = storedMenuPatchWarning(saved.storedMenuPatch);
+      if (warning) {
+        setError(warning);
+      }
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save translation.');
     } finally {
@@ -513,7 +542,9 @@ export default function TranslationReview({ reviewer, initialLanguage }: Props) 
           <TranslationCachePurge
             key={language}
             initialLanguage={language}
-            onPurged={load}
+            onPurged={async () => {
+              setReloadKey((current) => current + 1);
+            }}
           />
         ) : null}
       </section>
