@@ -17,7 +17,9 @@ import {
 import { fixDayNames, getDisplayMenuNames, getLocationSwitcherLabel } from '@/lib/menuHelper';
 import SdxMenu from '@/components/SdxMenu';
 import SdxSpecialHoursNotice from '@/components/SdxSpecialHoursNotice';
-import { isSdxMenuBlank, SdxSpecialHours } from '@/lib/sdxSpecialHours';
+import { describeTodaySpecialHours, isSdxMenuBlank, SdxSpecialHours } from '@/lib/sdxSpecialHours';
+import { emptyDayHeading, sdxTodayEmptyKind } from '@/lib/menuEmptyState';
+import { getCurrentDayOf } from '@/lib/dateFunctions';
 import { getTranslatedOpenStatus, isCurrentlyOpenStatus } from '@/lib/openHoursStatus';
 import {
   Alert,
@@ -108,7 +110,6 @@ const Page = () => {
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [spinnerRequestKey, setSpinnerRequestKey] = useState<string | null>(null);
   const isMenuFetching = !preferencesReady || loadedRequestKey !== requestKey;
-  const showMenuSpinner = !preferencesReady || (isMenuFetching && spinnerRequestKey === requestKey);
 
   const locationTabListRef = useRef<HTMLDivElement>(null);
   const locationTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -151,11 +152,28 @@ const Page = () => {
   const [ccHours, setCCHours] = useState<string | null>(null);
   const [gwHours, setGWHours] = useState<string | null>(null);
   const [haHours, setHAHours] = useState<string | null>(null);
+  const [ccSpecialHours, setCCSpecialHours] = useState<SdxSpecialHours | null>(null);
   const [gwSpecialHours, setGWSpecialHours] = useState<SdxSpecialHours | null>(null);
   const [haSpecialHours, setHASpecialHours] = useState<SdxSpecialHours | null>(null);
+  const [ccClosedAllDay, setCCClosedAllDay] = useState(false);
+  const [gwClosedAllDay, setGWClosedAllDay] = useState(false);
+  const [haClosedAllDay, setHAClosedAllDay] = useState(false);
 
   const locationHours = menuState === 'cc' ? ccHours : menuState === 'gw' ? gwHours : haHours;
-  const locationSpecialHours = menuState === 'gw' ? gwSpecialHours : menuState === 'ha' ? haSpecialHours : null;
+  const locationSpecialHours = menuState === 'cc'
+    ? ccSpecialHours
+    : menuState === 'gw'
+      ? gwSpecialHours
+      : haSpecialHours;
+  const locationClosedAllDay = menuState === 'cc'
+    ? ccClosedAllDay
+    : menuState === 'gw'
+      ? gwClosedAllDay
+      : haClosedAllDay;
+  const specialSummary = describeTodaySpecialHours(locationSpecialHours);
+  const showClosedPlaceholder = preferencesReady && isMenuFetching && locationClosedAllDay;
+  const showMenuSpinner = !preferencesReady
+    || (isMenuFetching && spinnerRequestKey === requestKey && !showClosedPlaceholder);
   const locationAddress = menuState === 'cc'
     ? '2465 Campus Road Honolulu, HI 96822'
     : menuState === 'gw'
@@ -195,25 +213,28 @@ const Page = () => {
       : menuState === 'gw'
         ? setGWHours
         : setHAHours;
-    const setSpecialHours = menuState === 'gw'
-      ? setGWSpecialHours
-      : menuState === 'ha'
-        ? setHASpecialHours
-        : null;
+    const setSpecialHours = menuState === 'cc'
+      ? setCCSpecialHours
+      : menuState === 'gw'
+        ? setGWSpecialHours
+        : setHASpecialHours;
+    const setClosedAllDay = menuState === 'cc'
+      ? setCCClosedAllDay
+      : menuState === 'gw'
+        ? setGWClosedAllDay
+        : setHAClosedAllDay;
 
     fetch(hoursEndpoint)
       .then((res) => res.json())
       .then((data) => {
         setHours(data.hours ?? null);
-        if (setSpecialHours) {
-          setSpecialHours(data.specialHours ?? null);
-        }
+        setSpecialHours(data.specialHours ?? null);
+        setClosedAllDay(Boolean(data.closedAllDay));
       })
       .catch(() => {
         setHours(null);
-        if (setSpecialHours) {
-          setSpecialHours(null);
-        }
+        setSpecialHours(null);
+        setClosedAllDay(false);
       });
   }, [menuState, preferencesReady]);
 
@@ -252,26 +273,44 @@ const Page = () => {
     return () => clearTimeout(timer);
   }, [isMenuFetching, requestKey]);
 
-  const renderBlankSdxFallback = (specialHours: SdxSpecialHours | null) => (
-    specialHours
-      ? <SdxSpecialHoursNotice specialHours={specialHours} language={language} />
-      : <h2 className="text-center mt-2">{getMenuUnavailable(language)}</h2>
+  const renderEmptyDay = (kind: 'closed' | 'no-menu', specialHours: SdxSpecialHours | null) => (
+    <>
+      <h2 className="text-center mt-2">{emptyDayHeading(kind, language)}</h2>
+      {kind === 'closed' ? (
+        <p className="text-center text-secondary mb-0">{emptyDayHeading('no-menu', language)}</p>
+      ) : null}
+      {specialHours ? <SdxSpecialHoursNotice specialHours={specialHours} language={language} /> : null}
+    </>
   );
+
+  const renderSdxMenu = (weekMenu: typeof gwMenu) => {
+    const todayIso = getCurrentDayOf();
+    const emptyKind = sdxTodayEmptyKind(weekMenu, todayIso, locationClosedAllDay);
+    if (emptyKind && isSdxMenuBlank(weekMenu)) {
+      return renderEmptyDay(emptyKind, locationSpecialHours);
+    }
+    return (
+      <>
+        {emptyKind ? renderEmptyDay(emptyKind, null) : null}
+        <SdxMenu weekMenu={weekMenu} language={language} favArr={favArr} userId={userId} />
+      </>
+    );
+  };
 
   const renderMenu = () => {
     switch (menuState) {
       case 'cc':
-        return (ccMenu === undefined || ccMenu.length === 0)
-          ? <h2 className="text-center mt-2">{getMenuUnavailable(language)}</h2>
-          : <CCMenuList menu={ccMenu} language={language} userId={userId} favArr={favArr} />;
+        if (ccMenu === undefined || ccMenu.length === 0) {
+          if (locationHours && !isCurrentlyOpenStatus(locationHours)) {
+            return renderEmptyDay('closed', locationSpecialHours);
+          }
+          return <h2 className="text-center mt-2">{getMenuUnavailable(language)}</h2>;
+        }
+        return <CCMenuList menu={ccMenu} language={language} userId={userId} favArr={favArr} />;
       case 'gw':
-        return isSdxMenuBlank(gwMenu)
-          ? renderBlankSdxFallback(locationSpecialHours)
-          : <SdxMenu weekMenu={gwMenu} language={language} favArr={favArr} userId={userId} />;
+        return renderSdxMenu(gwMenu);
       case 'ha':
-        return isSdxMenuBlank(haMenu)
-          ? renderBlankSdxFallback(locationSpecialHours)
-          : <SdxMenu weekMenu={haMenu} language={language} favArr={favArr} userId={userId} />;
+        return renderSdxMenu(haMenu);
       default:
         return null;
     }
@@ -423,7 +462,7 @@ const Page = () => {
 
   // Key by location only — including language remounted the menu and reset the day tab.
   const menuContentKey = menuState;
-  const showMenuContent = !isMenuFetching;
+  const showMenuContent = !isMenuFetching || showClosedPlaceholder;
 
   return (
     <Container
@@ -469,6 +508,22 @@ const Page = () => {
           </Typography>
           {statusControls}
         </Box>
+
+        {specialSummary ? (
+          <Typography
+            variant="body2"
+            sx={{
+              fontWeight: 700,
+              textAlign: 'center',
+              color: 'text.secondary',
+              px: 1,
+            }}
+          >
+            {specialSummary.timeRange
+              ? `${specialSummary.label} · ${specialSummary.timeRange}`
+              : specialSummary.label}
+          </Typography>
+        ) : null}
 
         <Box
           sx={{

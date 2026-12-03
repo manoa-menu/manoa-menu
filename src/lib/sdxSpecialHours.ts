@@ -1,4 +1,4 @@
-import { getTodayInHST, DateParts } from '@/lib/ccMenuParsing';
+import { getHstDateTime, DateParts } from '@/lib/ccMenuParsing';
 
 export interface SdxTimeOfDay {
   hour: string;
@@ -14,6 +14,8 @@ export interface SdxHourEntry {
 
 export interface SdxSpecialHoursBlock {
   daysLabel: string;
+  /** Weekdays this block applies to. A first/last pair such as Monday–Sunday covers the days between. */
+  days: string[];
   hours: SdxHourEntry[];
 }
 
@@ -30,16 +32,23 @@ interface RawDay {
 }
 
 interface RawHour {
-  allDay?: boolean | { value?: string };
+  allDay?: boolean | string | { value?: string };
   startTime?: SdxTimeOfDay;
   finishTime?: SdxTimeOfDay;
   label?: string;
 }
 
 interface RawOpeningBlock {
-  days?: RawDay[];
+  days?: Array<RawDay | string>;
   hours?: RawHour[];
 }
+
+interface RawOpeningHours {
+  standardHours?: RawOpeningBlock[];
+  seasonalHours?: RawSeasonalHours[];
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 interface RawSeasonalHours {
   from?: string;
@@ -97,30 +106,6 @@ function extractPreloadedState(html: string): unknown | null {
   }
 }
 
-function findSeasonalHours(value: unknown, results: RawSeasonalHours[] = []): RawSeasonalHours[] {
-  if (!value || typeof value !== 'object') {
-    return results;
-  }
-
-  if (Array.isArray(value)) {
-    value.forEach((item) => findSeasonalHours(item, results));
-    return results;
-  }
-
-  const record = value as Record<string, unknown>;
-  if (Array.isArray(record.seasonalHours)) {
-    results.push(...(record.seasonalHours as RawSeasonalHours[]));
-  }
-
-  Object.entries(record).forEach(([key, nested]) => {
-    if (key !== 'seasonalHours') {
-      findSeasonalHours(nested, results);
-    }
-  });
-
-  return results;
-}
-
 function toDateParts(iso: string): DateParts | null {
   const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) {
@@ -165,10 +150,34 @@ function formatTime(time?: SdxTimeOfDay): string | null {
   return `${time.hour}:${time.minute} ${time.period}`;
 }
 
-function formatDaysLabel(days: RawDay[] = []): string {
-  const names = days
-    .map((day) => day.value?.trim())
-    .filter((name): name is string => Boolean(name));
+function rawDayLabel(day: RawDay | string): string | null {
+  if (typeof day === 'string') return day.trim() || null;
+  const value = day?.value?.trim();
+  return value || null;
+}
+
+function canonicalWeekday(name: string): string | null {
+  return WEEKDAYS.find((day) => day.toLowerCase() === name.trim().toLowerCase()) ?? null;
+}
+
+/** Sodexo often sends only the first and last day. Monday + Sunday means the whole week. */
+export function expandWeekdayNames(names: string[]): string[] {
+  const canonical = names.map(canonicalWeekday).filter((name): name is string => Boolean(name));
+  if (canonical.length === 0) return [...WEEKDAYS];
+  if (canonical.length === 1) return [canonical[0]];
+  const start = WEEKDAYS.indexOf(canonical[0]);
+  const end = WEEKDAYS.indexOf(canonical[canonical.length - 1]);
+  const expanded: string[] = [];
+  for (let step = 0; step < WEEKDAYS.length; step += 1) {
+    const index = (start + step) % WEEKDAYS.length;
+    expanded.push(WEEKDAYS[index]);
+    if (index === end) break;
+  }
+  return expanded;
+}
+
+function formatDaysLabel(days: Array<RawDay | string> = []): string {
+  const names = days.map(rawDayLabel).filter((name): name is string => Boolean(name));
 
   if (names.length === 0) {
     return 'All days';
@@ -177,6 +186,13 @@ function formatDaysLabel(days: RawDay[] = []): string {
     return names[0];
   }
   return `${names[0]} - ${names[names.length - 1]}`;
+}
+
+export function blockIncludesWeekday(block: SdxSpecialHoursBlock, weekday: string): boolean {
+  const days = block.days?.length ? block.days : expandWeekdayNames(
+    block.daysLabel === 'All days' ? [] : block.daysLabel.split(/\s+-\s+/),
+  );
+  return days.some((day) => day.toLowerCase() === weekday.toLowerCase());
 }
 
 function formatHourEntry(hour: RawHour): SdxHourEntry {
@@ -209,17 +225,25 @@ function formatHourEntry(hour: RawHour): SdxHourEntry {
   };
 }
 
+function normalizeBlocks(blocks: RawOpeningBlock[] | undefined): SdxSpecialHoursBlock[] {
+  return (blocks || [])
+    .map((block) => {
+      const names = (block.days || []).map(rawDayLabel).filter((name): name is string => Boolean(name));
+      return {
+        daysLabel: formatDaysLabel(block.days),
+        days: expandWeekdayNames(names),
+        hours: (block.hours || []).map(formatHourEntry),
+      };
+    })
+    .filter((block) => block.hours.length > 0);
+}
+
 function normalizeSeasonalHours(entry: RawSeasonalHours): SdxSpecialHours | null {
   if (!entry.from || !entry.to || !Array.isArray(entry.openingHours)) {
     return null;
   }
 
-  const blocks = entry.openingHours
-    .map((block) => ({
-      daysLabel: formatDaysLabel(block.days),
-      hours: (block.hours || []).map(formatHourEntry),
-    }))
-    .filter((block) => block.hours.length > 0);
+  const blocks = normalizeBlocks(entry.openingHours);
 
   if (blocks.length === 0) {
     return null;
@@ -233,38 +257,106 @@ function normalizeSeasonalHours(entry: RawSeasonalHours): SdxSpecialHours | null
   };
 }
 
+function findOpeningHours(value: unknown): RawOpeningHours | null {
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const found = findOpeningHours(value[index]);
+      if (found) return found;
+    }
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.standardHours) || Array.isArray(record.seasonalHours)) {
+    return record as RawOpeningHours;
+  }
+  const nested = Object.entries(record);
+  for (let index = 0; index < nested.length; index += 1) {
+    const [key, child] = nested[index];
+    if (key === 'standardHours' || key === 'seasonalHours') continue;
+    const found = findOpeningHours(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+function seasonLength(entry: SdxSpecialHours): number {
+  const from = toDateParts(entry.from);
+  const to = toDateParts(entry.to);
+  if (!from || !to) return Number.MAX_SAFE_INTEGER;
+  return Date.UTC(to.year, to.month, to.day) - Date.UTC(from.year, from.month, from.day);
+}
+
+export interface SdxOpeningHours {
+  standard: SdxSpecialHoursBlock[];
+  seasonal: SdxSpecialHours[];
+}
+
+export function parseSdxOpeningHours(html: string): SdxOpeningHours {
+  const state = extractPreloadedState(html);
+  const root = state ? findOpeningHours(state) : null;
+  if (!root) return { standard: [], seasonal: [] };
+  return {
+    standard: normalizeBlocks(root.standardHours),
+    seasonal: (root.seasonalHours || [])
+      .map(normalizeSeasonalHours)
+      .filter((entry): entry is SdxSpecialHours => entry !== null),
+  };
+}
+
+export function hoursForWeekday(blocks: SdxSpecialHoursBlock[], weekday: string): SdxHourEntry[] {
+  return blocks
+    .filter((block) => blockIncludesWeekday(block, weekday))
+    .flatMap((block) => block.hours);
+}
+
 /**
- * Parse the currently active Special Hours block from a Sodexo location page.
- * Prefers `__PRELOADED_STATE__.openingHours.seasonalHours` for the date range
- * that contains today (HST).
+ * The shortest special-hours window that lists today's weekday wins, so a one-day
+ * holiday overrides a longer seasonal schedule that covers the same date.
+ */
+export function selectSpecialHoursForToday(
+  seasonal: SdxSpecialHours[],
+  now = new Date(),
+): SdxSpecialHours | null {
+  const today = getHstDateTime(now);
+  const applicable = seasonal
+    .filter((entry) => isTodayWithinSeason(today, entry.from, entry.to))
+    .filter((entry) => entry.blocks.some((block) => blockIncludesWeekday(block, today.weekday)));
+  if (applicable.length === 0) return null;
+  applicable.sort((left, right) => seasonLength(left) - seasonLength(right));
+  return applicable[0];
+}
+
+export function specialHoursCoverDate(specialHours: SdxSpecialHours, today: DateParts): boolean {
+  return isTodayWithinSeason(today, specialHours.from, specialHours.to);
+}
+
+/** Label and time range for today's special hours, for the location header. */
+export function describeTodaySpecialHours(
+  specialHours: SdxSpecialHours | null,
+  now = new Date(),
+): { label: string; timeRange: string | null } | null {
+  if (!specialHours) return null;
+  const hst = getHstDateTime(now);
+  if (!specialHoursCoverDate(specialHours, hst)) return null;
+  const entries = hoursForWeekday(specialHours.blocks, hst.weekday);
+  if (entries.length === 0) return null;
+  const labels = entries.map((entry) => entry.label).filter(Boolean);
+  const ranges = entries
+    .map((entry) => entry.timeRange)
+    .filter((range): range is string => Boolean(range));
+  if (labels.length === 0 && ranges.length === 0) return null;
+  return {
+    label: labels.join(' · ') || 'Special hours',
+    timeRange: ranges.length ? ranges.join(' · ') : null,
+  };
+}
+
+/**
+ * Parse the special-hours block that applies today (HST) from a Sodexo location page.
  */
 export function parseSdxSpecialHours(html: string, now = new Date()): SdxSpecialHours | null {
-  const state = extractPreloadedState(html);
-  if (!state) {
-    return null;
-  }
-
-  const today = getTodayInHST(now);
-  const seasonal = findSeasonalHours(state);
-
-  const active = seasonal
-    .filter((entry) => entry.from && entry.to && isTodayWithinSeason(today, entry.from, entry.to))
-    // Prefer longer overlapping windows when multiple match.
-    .sort((a, b) => {
-      const aFrom = toDateParts(a.from || '')!;
-      const aTo = toDateParts(a.to || '')!;
-      const bFrom = toDateParts(b.from || '')!;
-      const bTo = toDateParts(b.to || '')!;
-      const aLen = Date.UTC(aTo.year, aTo.month, aTo.day) - Date.UTC(aFrom.year, aFrom.month, aFrom.day);
-      const bLen = Date.UTC(bTo.year, bTo.month, bTo.day) - Date.UTC(bFrom.year, bFrom.month, bFrom.day);
-      return aLen - bLen;
-    });
-
-  if (active.length === 0) {
-    return null;
-  }
-
-  return normalizeSeasonalHours(active[active.length - 1]);
+  return selectSpecialHoursForToday(parseSdxOpeningHours(html).seasonal, now);
 }
 
 /** Sodexo placeholder / closed-day item names that should not count as real menu content. */
