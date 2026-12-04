@@ -7,7 +7,13 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Each hour from 6:00 through 16:00 HST. After 16:00 the next check is 6:00. */
 const SDX_CHECK_HOURS_HST = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const;
 
-const liveCheckMemory = new Map<string, number>();
+type RememberedLiveCheck = {
+  until: number;
+  /** Sodexo returned no meals. An empty cache during this window is a closed day, not an outage. */
+  confirmedEmpty: boolean;
+};
+
+const liveCheckMemory = new Map<string, RememberedLiveCheck>();
 
 export const SDX_LIVE_CHECK_BACKOFF_MS = 15 * 60 * 1000;
 
@@ -31,6 +37,8 @@ export type LiveSdxMenuDecision = {
  * Past days stay stored.
  * Today and later days are checked every hour from 6:00 through 16:00 HST.
  * A failed check, or an empty Sodexo reply when dishes are already stored, waits 15 minutes.
+ * A confirmed empty reply is not stored, so the same process keeps serving that empty day
+ * until the next check instead of reporting the day as unavailable.
  */
 export function sdxMenuDateNeedsLiveFetch(menuDate: string, today: string): boolean {
   if (!ISO_DATE.test(menuDate) || !ISO_DATE.test(today)) {
@@ -80,23 +88,31 @@ export function sdxLiveCheckBackoffUntil(now: Date): Date {
   return new Date(now.getTime() + SDX_LIVE_CHECK_BACKOFF_MS);
 }
 
-export function rememberSdxLiveCheck(checkKey: string, until: Date): void {
-  liveCheckMemory.set(checkKey, until.getTime());
+export function rememberSdxLiveCheck(
+  checkKey: string,
+  until: Date,
+  confirmedEmpty = false,
+): void {
+  liveCheckMemory.set(checkKey, { until: until.getTime(), confirmedEmpty });
+}
+
+function rememberedLiveCheck(checkKey: string | undefined, now: Date): RememberedLiveCheck | null {
+  if (!checkKey) {
+    return null;
+  }
+  const entry = liveCheckMemory.get(checkKey);
+  if (!entry) {
+    return null;
+  }
+  if (now.getTime() >= entry.until) {
+    liveCheckMemory.delete(checkKey);
+    return null;
+  }
+  return entry;
 }
 
 function memoryBlocksCheck(checkKey: string | undefined, now: Date): boolean {
-  if (!checkKey) {
-    return false;
-  }
-  const until = liveCheckMemory.get(checkKey);
-  if (until == null) {
-    return false;
-  }
-  if (now.getTime() >= until) {
-    liveCheckMemory.delete(checkKey);
-    return false;
-  }
-  return true;
+  return rememberedLiveCheck(checkKey, now) != null;
 }
 
 export function sdxLiveCheckDue(
@@ -232,12 +248,18 @@ export async function loadFreshSdxMenu(input: {
     if (cached.length > 0) {
       return { meals: cached, translationsCleared: false };
     }
+    // A successful empty reply is not stored (there is no row to update), so the
+    // next request in this process only has the in-memory check. That is a
+    // non-service day, not a failed fetch.
+    if (rememberedLiveCheck(input.checkKey, now)?.confirmedEmpty) {
+      return { meals: [], translationsCleared: false };
+    }
     throw new Error(`Live menu unavailable for ${input.day}`);
   }
 
-  const remember = async (until: Date) => {
+  const remember = async (until: Date, confirmedEmpty = false) => {
     if (input.checkKey) {
-      rememberSdxLiveCheck(input.checkKey, until);
+      rememberSdxLiveCheck(input.checkKey, until, confirmedEmpty);
     }
     try {
       await input.rememberCheck(until);
@@ -267,10 +289,14 @@ export async function loadFreshSdxMenu(input: {
   const dropTranslations = decision.dropTranslations || (decision.write && cacheUnreadable);
   if (!decision.write) {
     const emptyReply = live.length === 0 && cached.length > 0;
+    const confirmedEmpty = live.length === 0 && cached.length === 0;
     if (emptyReply) {
       console.warn(`[sdx-menu] Live menu for ${input.day} was empty; keeping the stored menu`);
     }
-    await remember(emptyReply ? sdxLiveCheckBackoffUntil(now) : sdxMenuNextCheckAt(now));
+    await remember(
+      emptyReply ? sdxLiveCheckBackoffUntil(now) : sdxMenuNextCheckAt(now),
+      confirmedEmpty,
+    );
     return { meals: decision.meals, translationsCleared: false };
   }
 
