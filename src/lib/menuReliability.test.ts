@@ -6,7 +6,7 @@ import { parseMenuDateRange, parsePdfFilenameRange, collectCandidatesFromDom,
 import { parseSdxMenuIds, uniqueSdxMenuApiUrls, buildSdxMenuApiUrl } from './sdxMenuEndpoint';
 import { fetchSdxWithFallbacks, parseSdxMeals } from './sdxMenuSource';
 import { readUpstream, singleFlight } from './upstreamFetch';
-import { validateSdxWeek } from './menuClient';
+import { noticeForSdxWeek, validateSdxWeek } from './menuClient';
 
 const today = { year: 2026, month: 6, day: 6 };
 const dateLabel = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()];
@@ -111,6 +111,30 @@ describe('API discovery and validation', () => {
     assert.deepEqual(parseSdxMeals([]), []);
     assert.deepEqual(parseSdxMeals([{ name: 'Lunch', groups: [{ name: 'Grill',
       items: [{ formalName: 'Have A Nice Day' }] }] }]), []);
+  });
+  it('does not banner a weekend with no meals, and does banner a failed weekday', () => {
+    const lunch = [{ name: 'Lunch', groups: [{ name: 'Grill', items: [{ formalName: 'Tofu' }] }] }];
+    const weekend = [
+      { date: '2026-11-29', meals: [] },
+      { date: '2026-12-04', meals: lunch },
+      { date: '2026-12-05', meals: [] },
+    ];
+    assert.equal(noticeForSdxWeek(validateSdxWeek(weekend)), null);
+
+    const failedWeekendOnly = validateSdxWeek([
+      { date: '2026-11-29', meals: [], status: 'unavailable' },
+      { date: '2026-12-04', meals: lunch },
+      { date: '2026-12-05', meals: [], status: 'unavailable' },
+    ]);
+    assert.equal(noticeForSdxWeek(failedWeekendOnly), null);
+
+    const failedFriday = validateSdxWeek([
+      { date: '2026-11-29', meals: [] },
+      { date: '2026-12-04', meals: [], status: 'unavailable' },
+      { date: '2026-12-05', meals: [] },
+    ]);
+    assert.equal(noticeForSdxWeek(failedFriday), 'partial');
+    assert.equal(failedFriday.find((day) => day.date === '2026-12-04')?.status, 'unavailable');
   });
   it('validates client payloads before rendering and retains partial-day status', () => {
     assert.throws(() => validateSdxWeek({ error: 'failure' }));

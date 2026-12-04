@@ -328,6 +328,29 @@ describe('loadFreshSdxMenu', () => {
     );
   });
 
+  it('keeps a confirmed empty day empty on the next request in the same hour', async () => {
+    const key = 'confirmed-empty-weekend';
+    const first = harness({
+      day: '2026-11-29',
+      live: [],
+      checkKey: key,
+      now: MORNING_HST,
+    });
+    const empty = await first.promise;
+    assert.deepEqual(empty.meals, []);
+    assert.deepEqual(first.calls, ['fetch', 'remember']);
+
+    const second = harness({
+      day: '2026-11-29',
+      live: [],
+      checkKey: key,
+      now: new Date(MORNING_HST.getTime() + 5 * 60 * 1000),
+    });
+    const again = await second.promise;
+    assert.deepEqual(again.meals, []);
+    assert.deepEqual(second.calls, []);
+  });
+
   it('fails a day with no stored menu when Sodexo cannot be reached', async () => {
     const { promise } = harness({ day: TODAY, liveError: true });
     await assert.rejects(promise, /Live menu unavailable/);

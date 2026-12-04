@@ -279,6 +279,7 @@ export async function GET(req: NextRequest) {
           englishMenu: english.meals,
         };
       } catch (error) {
+        // Empty meals are a successful closed day. unavailable is only a fetch or parse failure.
         console.error(`Error fetching menu for ${day}:`, error);
         return {
           date: day,

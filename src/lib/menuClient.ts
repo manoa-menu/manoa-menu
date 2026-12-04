@@ -1,10 +1,39 @@
 import type { DayMenu, SdxAPIResponse } from '@/types/menuTypes';
 import { isDayMenu } from './ccMenuResponse';
 import { parseSdxMeals } from './sdxMenuSource';
+import { sdxDayHasVisibleMeals } from './sdxSpecialHours';
 import { readUpstream } from './upstreamFetch';
 import { validCalendarDate } from './menuDateRange';
 
 export type MenuNotice = 'unavailable' | 'english-fallback' | 'partial' | null;
+
+/** Monday–Friday. Gateway and Hale Aloha day tabs are the days they serve. */
+const SDX_SERVICE_WEEKDAYS = new Set([1, 2, 3, 4, 5]);
+
+function isoWeekday(isoDate: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return Number.isNaN(date.getTime()) ? null : date.getUTCDay();
+}
+
+/**
+ * A partial-load banner counts a day only when the fetch failed and the day is one
+ * the location shows: a day with a menu tab, or a weekday service day. Saturday and
+ * Sunday with no meals are outside those tabs.
+ */
+export function sdxDayCountsAsLoadFailure(day: SdxAPIResponse): boolean {
+  if (day.status !== 'unavailable') return false;
+  if (sdxDayHasVisibleMeals(day)) return true;
+  const weekday = isoWeekday(day.date);
+  return weekday != null && SDX_SERVICE_WEEKDAYS.has(weekday);
+}
+
+export function noticeForSdxWeek(menu: SdxAPIResponse[]): MenuNotice {
+  if (menu.some((day) => sdxDayCountsAsLoadFailure(day))) return 'partial';
+  if (menu.some((day) => day.status === 'english-fallback')) return 'english-fallback';
+  return null;
+}
 
 export function validateSdxWeek(value: unknown): SdxAPIResponse[] {
   if (!Array.isArray(value)) throw new Error('Invalid weekly menu response');
@@ -29,8 +58,7 @@ export async function requestMenu(url: string, kind: 'cc' | 'sdx', signal: Abort
         notice: response.headers.get('X-Menu-Language') === 'English' ? 'english-fallback' as const : null };
     }
     const menu = validateSdxWeek(data);
-    const notice: MenuNotice = menu.some(day => day.status === 'unavailable') ? 'partial'
-      : menu.some(day => day.status === 'english-fallback') ? 'english-fallback' : null;
+    const notice = noticeForSdxWeek(menu);
     return { kind: 'sdx' as const, menu, notice };
   }, { signal }, { timeoutMs: 185_000, attempts: 2 });
 }

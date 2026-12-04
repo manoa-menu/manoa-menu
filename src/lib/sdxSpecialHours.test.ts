@@ -89,6 +89,7 @@ describe('parseSdxSpecialHours', () => {
     assert.ok(result);
     assert.equal(result.dateRangeLabel, '05/16/2026 - 08/14/2026');
     assert.equal(result.blocks[0].daysLabel, 'Monday - Sunday');
+    assert.equal(result.blocks[0].days.includes('Wednesday'), true);
     assert.equal(result.blocks[0].hours[0].label, 'Summer Break');
     assert.equal(result.blocks[0].hours[0].closed, true);
   });

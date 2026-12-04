@@ -9,6 +9,16 @@ const separator = '\\s*(?:through|thru|to|[-–—−])\\s*';
 const yearNumber = (value?: string) => value ? Number(value) + (value.length === 2 ? 2000 : 0) : undefined;
 const monthNumber = (value: string) => months.indexOf(value.toLowerCase().slice(0, 3));
 
+/** December seen in January is last year; January seen in December is next year. */
+export function inferMenuYear(monthIndex: number, explicit: number | undefined, today: DateParts): number {
+  if (explicit !== undefined) return explicit;
+  if (monthIndex === 11 && today.month === 0) return today.year - 1;
+  if (monthIndex === 0 && today.month === 11) return today.year + 1;
+  return today.year;
+}
+
+const notARangeTail = '(?!\\s*(?:through|thru|to|[-–—−]))';
+
 /** Reject calendar overflow; never let February 30 silently become a March menu. */
 export function validCalendarDate(y: number, m: number, d: number): Date | null {
   const date = new Date(y, m, d);
@@ -65,6 +75,42 @@ export function parseFlexibleMenuRange(text: string, today: DateParts): ParsedMe
     if (!startDate || !endDate) return null;
     const span = (Date.UTC(endYear, em, ed) - Date.UTC(startYear, sm, sd)) / 86_400_000;
     if (span < 0 || span > 14) return null;
+    return { startDate, endDate, format: pattern.format };
+  }
+  return parseSingleStartDate(label, today);
+}
+
+/**
+ * A label with only the Monday (or other start day), such as
+ * "Campus Center Food Court Menu Nov 23", is that Mon–Fri week.
+ */
+function parseSingleStartDate(label: string, today: DateParts): ParsedMenuDateRange | null {
+  const patterns: Array<{ format: string; regex: RegExp; parts: (m: RegExpMatchArray) => [number, number, number | undefined] }> = [
+    {
+      format: 'single-iso',
+      regex: new RegExp(`(?<![\\d-])(\\d{4})-(\\d{1,2})-(\\d{1,2})${notARangeTail}(?!\\d)`, 'i'),
+      parts: m => [Number(m[3]), Number(m[2]) - 1, Number(m[1])],
+    },
+    {
+      format: 'single-month-day',
+      regex: new RegExp(`\\b${month}\\s+${day}${year}${notARangeTail}(?!\\w)`, 'i'),
+      parts: m => [Number(m[2]), monthNumber(m[1]), yearNumber(m[3])],
+    },
+    {
+      format: 'single-day-month',
+      regex: new RegExp(`\\b${day}\\s+${month}${year}${notARangeTail}(?!\\w)`, 'i'),
+      parts: m => [Number(m[1]), monthNumber(m[2]), yearNumber(m[3])],
+    },
+  ];
+  for (const pattern of patterns) {
+    const match = label.match(pattern.regex);
+    if (!match) continue;
+    const [dayOfMonth, monthIndex, explicitYear] = pattern.parts(match);
+    if (monthIndex < 0 || monthIndex > 11) continue;
+    const yearValue = inferMenuYear(monthIndex, explicitYear, today);
+    const startDate = validCalendarDate(yearValue, monthIndex, dayOfMonth);
+    if (!startDate) continue;
+    const endDate = new Date(yearValue, monthIndex, dayOfMonth + 4);
     return { startDate, endDate, format: pattern.format };
   }
   return null;
