@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { describeTodaySpecialHours } from './sdxSpecialHours';
-import { resolveGatewayStatus } from './sdxOpenStatus';
+import { describeTodaySpecialHours, timeRangeContains } from './sdxSpecialHours';
+import { openStatusFromEntries, resolveGatewayStatus } from './sdxOpenStatus';
 
 function wrapState(state: unknown): string {
   return `<html><body>
@@ -142,6 +142,22 @@ describe('describeTodaySpecialHours', () => {
       label: 'Thanksgiving : Brunch',
       timeRange: '10:30 AM - 01:30 PM',
     });
+  });
+
+  it('rejects an inverted Hale Aloha range and an equal range', () => {
+    assert.equal(timeRangeContains('10:30 PM - 01:00 PM', 22 * 60 + 30), false);
+    assert.equal(timeRangeContains('10:30 PM - 01:00 PM', 13 * 60), false);
+    assert.equal(timeRangeContains('07:00 AM - 07:00 AM', 7 * 60), false);
+    assert.equal(timeRangeContains('10:00 PM - 02:00 AM', 23 * 60), true);
+    assert.equal(timeRangeContains('10:00 PM - 02:00 AM', 60), true);
+    assert.equal(timeRangeContains('10:00 PM - 02:00 AM', 3 * 60), false);
+    assert.equal(timeRangeContains('07:00 AM - 10:00 AM', 7 * 60), true);
+    assert.equal(timeRangeContains('07:00 AM - 10:00 AM', 10 * 60), false);
+    const status = openStatusFromEntries([
+      { label: '', timeRange: '10:30 PM - 01:00 PM', closed: false },
+    ], 12 * 60);
+    assert.equal(status.open, false);
+    assert.equal(status.closedAllDay, true);
   });
 
   it('shows a closure label without a time range', () => {

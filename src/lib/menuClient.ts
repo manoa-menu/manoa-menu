@@ -1,32 +1,18 @@
 import type { DayMenu, SdxAPIResponse } from '@/types/menuTypes';
 import { isDayMenu } from './ccMenuResponse';
 import { parseSdxMeals } from './sdxMenuSource';
-import { sdxDayHasVisibleMeals } from './sdxSpecialHours';
 import { readUpstream } from './upstreamFetch';
 import { validCalendarDate } from './menuDateRange';
 
 export type MenuNotice = 'unavailable' | 'english-fallback' | 'partial' | null;
 
-/** Monday–Friday. Gateway and Hale Aloha day tabs are the days they serve. */
-const SDX_SERVICE_WEEKDAYS = new Set([1, 2, 3, 4, 5]);
-
-function isoWeekday(isoDate: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) return null;
-  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-  return Number.isNaN(date.getTime()) ? null : date.getUTCDay();
-}
-
 /**
- * A partial-load banner counts a day only when the fetch failed and the day is one
- * the location shows: a day with a menu tab, or a weekday service day. Saturday and
- * Sunday with no meals are outside those tabs.
+ * `unavailable` is only set when the upstream fetch or parse failed.
+ * An empty non-service day does not use that status, so Hale Aloha weekend
+ * outages still count.
  */
-export function sdxDayCountsAsLoadFailure(day: SdxAPIResponse): boolean {
-  if (day.status !== 'unavailable') return false;
-  if (sdxDayHasVisibleMeals(day)) return true;
-  const weekday = isoWeekday(day.date);
-  return weekday != null && SDX_SERVICE_WEEKDAYS.has(weekday);
+export function sdxDayCountsAsLoadFailure(day: { status?: string }): boolean {
+  return day.status === 'unavailable';
 }
 
 export function noticeForSdxWeek(menu: SdxAPIResponse[]): MenuNotice {

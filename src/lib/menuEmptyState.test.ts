@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { emptyDayHeading, sdxTodayEmptyKind } from './menuEmptyState';
+import { ccMenuFailureKind, emptyDayHeading, sdxTodayEmptyKind } from './menuEmptyState';
 
 const lunch = {
   groups: [{ name: 'Grill', items: [{ formalName: 'Tofu' }] }],
@@ -26,6 +26,21 @@ describe('sdxTodayEmptyKind', () => {
     ], '2026-12-03', false), null);
   });
 
+  it('says menu unavailable when today failed to load', () => {
+    assert.equal(sdxTodayEmptyKind([
+      { date: '2026-12-12', meals: [], status: 'unavailable' },
+      { date: '2026-12-11', meals: [lunch] },
+    ], '2026-12-12', true), 'unavailable');
+    assert.equal(sdxTodayEmptyKind([
+      { date: '2026-12-12', meals: [], status: 'unavailable' },
+    ], '2026-12-12', true), 'unavailable');
+  });
+
+  it('shows Closed today only when Campus Center is closed all day', () => {
+    assert.equal(ccMenuFailureKind(true), 'closed');
+    assert.equal(ccMenuFailureKind(false), 'unavailable');
+  });
+
   it('hides the empty state when today has a menu', () => {
     assert.equal(sdxTodayEmptyKind([
       { date: '2026-12-03', meals: [lunch] },
@@ -37,6 +52,7 @@ describe('emptyDayHeading', () => {
   it('uses the English closed and no-menu labels', () => {
     assert.equal(emptyDayHeading('closed', 'English'), 'Closed today');
     assert.equal(emptyDayHeading('no-menu', 'English'), 'No menu today');
+    assert.equal(emptyDayHeading('unavailable', 'English'), 'Menu Unavailable');
     assert.equal(emptyDayHeading('closed', 'Japanese'), '本日休業');
   });
 });

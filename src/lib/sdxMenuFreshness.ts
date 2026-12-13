@@ -37,8 +37,9 @@ export type LiveSdxMenuDecision = {
  * Past days stay stored.
  * Today and later days are checked every hour from 6:00 through 16:00 HST.
  * A failed check, or an empty Sodexo reply when dishes are already stored, waits 15 minutes.
- * A confirmed empty reply is not stored, so the same process keeps serving that empty day
- * until the next check instead of reporting the day as unavailable.
+ * A confirmed empty reply on a day the location does not serve stays empty until the next
+ * hourly check. A scheduled service day retries that empty reply after 15 minutes so a
+ * blank Sodexo glitch is not hidden for the rest of the hour.
  */
 export function sdxMenuDateNeedsLiveFetch(menuDate: string, today: string): boolean {
   if (!ISO_DATE.test(menuDate) || !ISO_DATE.test(today)) {
@@ -216,11 +217,22 @@ export function applyLiveSdxMenu(
   };
 }
 
+/** Gateway is closed Saturday and Sunday. Hale Aloha serves both weekend days. */
+export function sdxLocationServesDay(location: 'gw' | 'ha', isoDate: string): boolean {
+  if (location === 'ha') return true;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return true;
+  const weekday = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+  return weekday >= 1 && weekday <= 5;
+}
+
 export async function loadFreshSdxMenu(input: {
   day: string;
   today: string;
   now?: Date;
   checkKey?: string;
+  /** False when this location has no meal service that day. Defaults to a service day. */
+  serviceDay?: boolean;
   readCached: () => Promise<StoredSdxMenu>;
   fetchLive: () => Promise<FilteredSodexoMeal[]>;
   writeEnglish: (meals: FilteredSodexoMeal[]) => Promise<void>;
@@ -290,11 +302,13 @@ export async function loadFreshSdxMenu(input: {
   if (!decision.write) {
     const emptyReply = live.length === 0 && cached.length > 0;
     const confirmedEmpty = live.length === 0 && cached.length === 0;
+    const serviceDay = input.serviceDay !== false;
     if (emptyReply) {
       console.warn(`[sdx-menu] Live menu for ${input.day} was empty; keeping the stored menu`);
     }
+    const retrySoon = emptyReply || (confirmedEmpty && serviceDay);
     await remember(
-      emptyReply ? sdxLiveCheckBackoffUntil(now) : sdxMenuNextCheckAt(now),
+      retrySoon ? sdxLiveCheckBackoffUntil(now) : sdxMenuNextCheckAt(now),
       confirmedEmpty,
     );
     return { meals: decision.meals, translationsCleared: false };

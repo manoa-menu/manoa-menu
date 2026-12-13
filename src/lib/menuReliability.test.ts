@@ -112,7 +112,7 @@ describe('API discovery and validation', () => {
     assert.deepEqual(parseSdxMeals([{ name: 'Lunch', groups: [{ name: 'Grill',
       items: [{ formalName: 'Have A Nice Day' }] }] }]), []);
   });
-  it('does not banner a weekend with no meals, and does banner a failed weekday', () => {
+  it('banners real weekend outages and ignores empty weekend days', () => {
     const lunch = [{ name: 'Lunch', groups: [{ name: 'Grill', items: [{ formalName: 'Tofu' }] }] }];
     const weekend = [
       { date: '2026-11-29', meals: [] },
@@ -121,12 +121,12 @@ describe('API discovery and validation', () => {
     ];
     assert.equal(noticeForSdxWeek(validateSdxWeek(weekend)), null);
 
-    const failedWeekendOnly = validateSdxWeek([
+    const haleAlohaWeekendOutage = validateSdxWeek([
       { date: '2026-11-29', meals: [], status: 'unavailable' },
       { date: '2026-12-04', meals: lunch },
       { date: '2026-12-05', meals: [], status: 'unavailable' },
     ]);
-    assert.equal(noticeForSdxWeek(failedWeekendOnly), null);
+    assert.equal(noticeForSdxWeek(haleAlohaWeekendOutage), 'partial');
 
     const failedFriday = validateSdxWeek([
       { date: '2026-11-29', meals: [] },

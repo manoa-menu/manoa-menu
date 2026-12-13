@@ -10,6 +10,8 @@ export interface SdxHourEntry {
   label: string;
   timeRange: string | null;
   closed: boolean;
+  /** Open for the whole day when Sodexo sends allDay without a clock range. */
+  allDay?: boolean;
 }
 
 export interface SdxSpecialHoursBlock {
@@ -195,34 +197,75 @@ export function blockIncludesWeekday(block: SdxSpecialHoursBlock, weekday: strin
   return days.some((day) => day.toLowerCase() === weekday.toLowerCase());
 }
 
+function readAllDay(value: RawHour['allDay']): boolean | null {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  if (value && typeof value === 'object') {
+    if (/^true$/i.test(value.value ?? '')) return true;
+    if (/^false$/i.test(value.value ?? '')) return false;
+  }
+  return null;
+}
+
 function formatHourEntry(hour: RawHour): SdxHourEntry {
-  const label = (hour.label || '').replace(/\s*:\s*$/, '').trim() || 'Hours';
+  const label = (hour.label || '').replace(/\s*:\s*$/, '').trim();
   const start = formatTime(hour.startTime);
   const finish = formatTime(hour.finishTime);
 
-  if (typeof hour.allDay === 'object' && hour.allDay?.value) {
-    const closedValue = hour.allDay.value;
+  if (typeof hour.allDay === 'object' && hour.allDay?.value
+    && !/^(true|false)$/i.test(hour.allDay.value)) {
     return {
-      label: closedValue,
+      label: hour.allDay.value,
       timeRange: null,
-      closed: /closed/i.test(closedValue),
+      closed: /closed/i.test(hour.allDay.value),
     };
   }
 
   if (start && finish) {
-    return {
-      label,
-      timeRange: `${start} - ${finish}`,
-      closed: false,
-    };
+    return { label, timeRange: `${start} - ${finish}`, closed: false };
   }
 
-  // Labels like "Summer Break" with no times mean closed for that period.
-  return {
-    label,
-    timeRange: null,
-    closed: true,
-  };
+  if (readAllDay(hour.allDay) === true) {
+    return { label, timeRange: null, closed: false, allDay: true };
+  }
+
+  // No clock range, including allDay "false", means the period is closed.
+  return { label: label || 'Closed', timeRange: null, closed: true };
+}
+
+const EARLY_MORNING_MINUTES = 5 * 60;
+
+export function clockToMinutes(clock: string): number | null {
+  const match = clock.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  const minute = Number(match[2]);
+  const rawHour = Number(match[1]);
+  if (rawHour < 1 || rawHour > 12 || minute > 59) return null;
+  let hour = rawHour % 12;
+  if (match[3].toUpperCase() === 'PM') hour += 12;
+  return hour * 60 + minute;
+}
+
+/** Null when the range is equal or inverted and not an early-morning overnight close. */
+export function timeRangeBounds(timeRange: string): { start: number; end: number } | null {
+  const parts = timeRange.split(/\s+-\s+/);
+  if (parts.length !== 2) return null;
+  const start = clockToMinutes(parts[0]);
+  const end = clockToMinutes(parts[1]);
+  if (start == null || end == null || end === start) return null;
+  if (end < start && end >= EARLY_MORNING_MINUTES) {
+    console.warn(`[hours] Ignoring inverted time range "${timeRange}"`);
+    return null;
+  }
+  return { start, end };
+}
+
+/** Half-open interval: breakfast 7:00–10:00 is open at 7:00 and closed at 10:00. */
+export function timeRangeContains(timeRange: string, minutes: number): boolean {
+  const bounds = timeRangeBounds(timeRange);
+  if (!bounds) return false;
+  if (bounds.end > bounds.start) return minutes >= bounds.start && minutes < bounds.end;
+  return minutes >= bounds.start || minutes < bounds.end;
 }
 
 function normalizeBlocks(blocks: RawOpeningBlock[] | undefined): SdxSpecialHoursBlock[] {
@@ -341,15 +384,24 @@ export function describeTodaySpecialHours(
   if (!specialHoursCoverDate(specialHours, hst)) return null;
   const entries = hoursForWeekday(specialHours.blocks, hst.weekday);
   if (entries.length === 0) return null;
-  const labels = entries.map((entry) => entry.label).filter(Boolean);
+  const labels = [...new Set(entries
+    .map((entry) => entry.label.trim())
+    .filter((label) => label && !/^hours$/i.test(label)))];
   const ranges = entries
     .map((entry) => entry.timeRange)
-    .filter((range): range is string => Boolean(range));
+    .filter((range): range is string => range != null && timeRangeBounds(range) != null);
   if (labels.length === 0 && ranges.length === 0) return null;
   return {
-    label: labels.join(' · ') || 'Special hours',
+    label: labels.join(' · '),
     timeRange: ranges.length ? ranges.join(' · ') : null,
   };
+}
+
+export function formatSpecialHoursSummary(
+  summary: { label: string; timeRange: string | null },
+): string {
+  if (summary.label && summary.timeRange) return `${summary.label} · ${summary.timeRange}`;
+  return summary.timeRange || summary.label;
 }
 
 /**

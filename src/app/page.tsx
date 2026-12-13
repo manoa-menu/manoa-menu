@@ -17,8 +17,13 @@ import {
 import { fixDayNames, getDisplayMenuNames, getLocationSwitcherLabel } from '@/lib/menuHelper';
 import SdxMenu from '@/components/SdxMenu';
 import SdxSpecialHoursNotice from '@/components/SdxSpecialHoursNotice';
-import { describeTodaySpecialHours, isSdxMenuBlank, SdxSpecialHours } from '@/lib/sdxSpecialHours';
-import { emptyDayHeading, sdxTodayEmptyKind } from '@/lib/menuEmptyState';
+import {
+  describeTodaySpecialHours,
+  formatSpecialHoursSummary,
+  isSdxMenuBlank,
+  SdxSpecialHours,
+} from '@/lib/sdxSpecialHours';
+import { ccMenuFailureKind, emptyDayHeading, sdxTodayEmptyKind } from '@/lib/menuEmptyState';
 import { getCurrentDayOf } from '@/lib/dateFunctions';
 import { getTranslatedOpenStatus, isCurrentlyOpenStatus } from '@/lib/openHoursStatus';
 import {
@@ -79,15 +84,6 @@ const Page = () => {
       case 'Korean': return '식당';
       case 'Chinese': return '餐厅';
       default: return 'Location';
-    }
-  };
-
-  const getMenuUnavailable = (lang: string): string => {
-    switch (lang) {
-      case 'Japanese': return 'メニュー利用不可';
-      case 'Korean': return '메뉴 사용 불가';
-      case 'Chinese': return '菜单不可用';
-      default: return 'Menu Unavailable';
     }
   };
 
@@ -273,7 +269,10 @@ const Page = () => {
     return () => clearTimeout(timer);
   }, [isMenuFetching, requestKey]);
 
-  const renderEmptyDay = (kind: 'closed' | 'no-menu', specialHours: SdxSpecialHours | null) => (
+  const renderEmptyDay = (
+    kind: 'closed' | 'no-menu' | 'unavailable',
+    specialHours: SdxSpecialHours | null,
+  ) => (
     <>
       <h2 className="text-center mt-2">{emptyDayHeading(kind, language)}</h2>
       {kind === 'closed' ? (
@@ -301,10 +300,10 @@ const Page = () => {
     switch (menuState) {
       case 'cc':
         if (ccMenu === undefined || ccMenu.length === 0) {
-          if (locationHours && !isCurrentlyOpenStatus(locationHours)) {
+          if (ccMenuFailureKind(ccClosedAllDay) === 'closed') {
             return renderEmptyDay('closed', locationSpecialHours);
           }
-          return <h2 className="text-center mt-2">{getMenuUnavailable(language)}</h2>;
+          return <h2 className="text-center mt-2">{emptyDayHeading('unavailable', language)}</h2>;
         }
         return <CCMenuList menu={ccMenu} language={language} userId={userId} favArr={favArr} />;
       case 'gw':
@@ -519,9 +518,7 @@ const Page = () => {
               px: 1,
             }}
           >
-            {specialSummary.timeRange
-              ? `${specialSummary.label} · ${specialSummary.timeRange}`
-              : specialSummary.label}
+            {formatSpecialHoursSummary(specialSummary)}
           </Typography>
         ) : null}
 

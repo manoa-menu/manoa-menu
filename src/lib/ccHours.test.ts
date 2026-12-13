@@ -188,6 +188,32 @@ describe('Campus Center menu and PDF closures', () => {
     assert.equal(pdfMarksTodayClosed(veteransPdf, { year: 2026, month: 10, day: 11 }), true);
     assert.equal(pdfMarksTodayClosed(veteransPdf, { year: 2026, month: 10, day: 10 }), false);
   });
+
+  it('closes only the abbreviated day block that says CLOSED', () => {
+    const pdf = [
+      'Menu for the week of December 7 – December 11, 2026',
+      'Mon',
+      '12/07',
+      'Teriyaki chicken',
+      'Tue',
+      '12/08',
+      'CLOSED',
+      'Wed',
+      '12/09',
+      'Hamburger steak',
+      'Thurs',
+      '12/10',
+      'Kalua pork',
+      'Fri',
+      '12/11',
+      'Fish sandwich',
+    ].join('\n');
+    const today = { year: 2026, month: 11, day: 8 };
+    assert.deepEqual(listPdfClosedDates(pdf, today), ['2026-12-08']);
+    assert.equal(pdfMarksTodayClosed(pdf, today), true);
+    assert.equal(pdfMarksTodayClosed(pdf, { year: 2026, month: 11, day: 9 }), false);
+    assert.equal(pdfMarksTodayClosed(pdf, { year: 2026, month: 11, day: 7 }), false);
+  });
 });
 
 describe('loadCcHours', () => {

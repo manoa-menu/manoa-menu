@@ -78,58 +78,120 @@ function addWeekdayInHeading(
   if (iso) found.add(iso);
 }
 
-/** Dates a Campus Center PDF marks closed, including banner lines and per-day CLOSED notes. */
-export function listPdfClosedDates(text: string, today: DateParts): string[] {
-  const found = new Set<string>();
-  const heading = parsePdfWeekHeading(text, today);
-  const headingYear = heading?.startDate.getFullYear();
-  const regions = [
-    ...(text.match(/[^\n]{0,40}\bclosed\b[^\n]{0,140}/gi) ?? []),
-    ...(text.replace(/\s+/g, ' ').match(/.{0,40}\bclosed\b.{0,140}/gi) ?? []),
-  ];
+const FULL_DAY = 'monday|tuesday|wednesday|thursday|friday';
+const SHORT_DAY = 'mon|tue|wed|thu(?:rs)?|fri';
+const DAY_START = new RegExp(
+  `^(?:(${FULL_DAY})|(${SHORT_DAY}))\\b(?:[\\s,:-]+(\\d{1,2})\\/(\\d{1,2}))?`,
+  'i',
+);
+
+function weekdayIndexFromHeader(token: string): number {
+  const key = token.toLowerCase();
+  if (key.startsWith('mon')) return 1;
+  if (key.startsWith('tue')) return 2;
+  if (key.startsWith('wed')) return 3;
+  if (key.startsWith('thu')) return 4;
+  return 5;
+}
+
+function addDatesFromClause(
+  found: Set<string>,
+  clause: string,
+  today: DateParts,
+  headingYear: number | undefined,
+  source: string,
+): void {
+  for (const match of clause.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g)) {
+    const month = Number(match[1]) - 1;
+    const day = Number(match[2]);
+    const explicit = match[3] ? Number(match[3]) + (match[3].length === 2 ? 2000 : 0) : undefined;
+    const year = explicit ?? headingYear ?? inferMenuYear(month, undefined, today);
+    const iso = isoDate(year, month, day);
+    if (iso) found.add(iso);
+  }
   const monthPattern = new RegExp(
     `\\b(${MONTH_PATTERN})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:[ ,]+(\\d{4}))?`,
     'gi',
   );
+  for (const match of clause.matchAll(monthPattern)) {
+    const month = MONTHS.indexOf(match[1].toLowerCase().slice(0, 3));
+    if (month < 0) continue;
+    const year = match[3] ? Number(match[3]) : headingYear ?? inferMenuYear(month, undefined, today);
+    const iso = isoDate(year, month, Number(match[2]));
+    if (iso) found.add(iso);
+  }
+  WEEKDAYS.forEach((name, index) => {
+    if (new RegExp(`\\b${name}\\b`, 'i').test(clause)) {
+      addWeekdayInHeading(found, source, today, index);
+    }
+  });
+}
 
-  regions.forEach((region) => {
-    const closedAt = region.search(/\bclosed\b/i);
-    const afterClosed = closedAt >= 0 ? region.slice(closedAt) : region;
-    for (const match of afterClosed.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g)) {
-      const month = Number(match[1]) - 1;
-      const day = Number(match[2]);
-      const explicit = match[3] ? Number(match[3]) + (match[3].length === 2 ? 2000 : 0) : undefined;
-      const year = explicit ?? headingYear ?? inferMenuYear(month, undefined, today);
-      const iso = isoDate(year, month, day);
-      if (iso) found.add(iso);
+type PdfDayBlock = {
+  index: number;
+  month?: number;
+  day?: number;
+  lines: string[];
+};
+
+/**
+ * Dates a Campus Center PDF marks closed.
+ * A day header (`Mon` / `Monday`, then `MM/DD`) is closed only when CLOSED is inside
+ * that day's own block. Whole-week notes have to say CLOSED FOR.
+ */
+export function listPdfClosedDates(text: string, today: DateParts): string[] {
+  const found = new Set<string>();
+  const heading = parsePdfWeekHeading(text, today);
+  const headingYear = heading?.startDate.getFullYear();
+  const lines = text.split(/\r?\n/);
+
+  lines.forEach((rawLine, index) => {
+    if (!/closed\s+for\b/i.test(rawLine)) return;
+    let clause = rawLine;
+    const next = lines[index + 1]?.trim() ?? '';
+    if (next && !DAY_START.test(next) && !/^\d{1,2}\/\d{1,2}\b/.test(next)) {
+      clause = `${clause} ${next}`;
     }
-    monthPattern.lastIndex = 0;
-    for (const match of afterClosed.matchAll(monthPattern)) {
-      const month = MONTHS.indexOf(match[1].toLowerCase().slice(0, 3));
-      if (month < 0) continue;
-      const year = match[3] ? Number(match[3]) : headingYear ?? inferMenuYear(month, undefined, today);
-      const iso = isoDate(year, month, Number(match[2]));
-      if (iso) found.add(iso);
-    }
-    WEEKDAYS.forEach((name, index) => {
-      if (new RegExp(`\\b${name}\\b`, 'i').test(region)) {
-        addWeekdayInHeading(found, text, today, index);
-      }
-    });
+    addDatesFromClause(found, clause, today, headingYear, text);
   });
 
-  let current: number | null = null;
-  text.split(/\n/).forEach((rawLine) => {
+  const blocks: PdfDayBlock[] = [];
+  let current: PdfDayBlock | null = null;
+  lines.forEach((rawLine) => {
     const line = rawLine.trim();
-    const header = line.match(/^(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
-    if (header && line.length <= 48) {
-      current = WEEKDAYS.indexOf(header[1].toLowerCase());
-      if (/\bclosed\b/i.test(line)) addWeekdayInHeading(found, text, today, current);
+    if (!line) return;
+    const header = line.match(DAY_START);
+    if (header) {
+      const token = header[1] || header[2];
+      current = {
+        index: weekdayIndexFromHeader(token),
+        month: header[3] ? Number(header[3]) - 1 : undefined,
+        day: header[4] ? Number(header[4]) : undefined,
+        lines: [line],
+      };
+      blocks.push(current);
       return;
     }
-    if (current != null && /\bclosed\b/i.test(line)) {
-      addWeekdayInHeading(found, text, today, current);
+    if (!current) return;
+    if (current.month == null) {
+      const date = line.match(/^(\d{1,2})\/(\d{1,2})\b/);
+      if (date) {
+        current.month = Number(date[1]) - 1;
+        current.day = Number(date[2]);
+      }
     }
+    current.lines.push(line);
+  });
+
+  blocks.forEach((block) => {
+    if (!/\bclosed\b/i.test(block.lines.join('\n'))) return;
+    if (block.month != null && block.day != null) {
+      const year = headingYear ?? inferMenuYear(block.month, undefined, today);
+      const iso = isoDate(year, block.month, block.day);
+      if (iso) found.add(iso);
+      return;
+    }
+    addWeekdayInHeading(found, text, today, block.index);
   });
 
   return [...found];

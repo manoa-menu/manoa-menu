@@ -1,16 +1,21 @@
 import { NextResponse } from 'next/server';
 
-import { loadCcHours, resolveCcHoursStatus } from '@/lib/ccHours';
+import { loadCcHours, resolveCcHoursStatus, type CcHoursResult } from '@/lib/ccHours';
 import { readCcMenuCache } from '@/lib/ccMenuCache';
 import { getTodayInHST } from '@/lib/ccMenuParsing';
+import { CC_HOURS_CACHE_CONTROL, createExpiringCache, storeResolvedPdfText } from '@/lib/expiringCache';
 import { extractPdfText } from '@/lib/pdfText';
 import { selectCurrentWeekMenu } from '@/lib/scrapeCCUrl';
 import { fetchUpstreamText, readUpstream } from '@/lib/upstreamFetch';
 import type { DayMenu } from '@/types/menuTypes';
 
 const CC_URL = 'https://uhm.sodexomyway.com/en-us/locations/campus-center-food-court';
+const PDF_TEXT_TTL_MS = 30 * 60 * 1000;
+const HOURS_TTL_MS = 60 * 1000;
+const HOURS_KEY = 'cc';
 
-const pdfTextCache = new Map<string, Promise<string>>();
+const pdfTextCache = createExpiringCache<Promise<string>>(PDF_TEXT_TTL_MS);
+const hoursCache = createExpiringCache<CcHoursResult>(HOURS_TTL_MS);
 
 function readPdfText(href: string): Promise<string> {
   const cached = pdfTextCache.get(href);
@@ -18,9 +23,11 @@ function readPdfText(href: string): Promise<string> {
   const pending = readUpstream(
     href,
     async (response) => new Uint8Array(await response.arrayBuffer()),
-  ).then((bytes) => {
-    if (new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-') return '';
-    return extractPdfText(bytes);
+  ).then(async (bytes) => {
+    const header = new TextDecoder().decode(bytes.slice(0, 5));
+    if (header !== '%PDF-') return storeResolvedPdfText(pdfTextCache, href, '');
+    const text = await extractPdfText(bytes);
+    return storeResolvedPdfText(pdfTextCache, href, text);
   }).catch((error: unknown) => {
     pdfTextCache.delete(href);
     throw error;
@@ -29,7 +36,14 @@ function readPdfText(href: string): Promise<string> {
   return pending;
 }
 
+function jsonHours(body: CcHoursResult, cacheControl: string) {
+  return NextResponse.json(body, { headers: { 'Cache-Control': cacheControl } });
+}
+
 export async function GET() {
+  const cached = hoursCache.get(HOURS_KEY);
+  if (cached) return jsonHours(cached, CC_HOURS_CACHE_CONTROL);
+
   const now = new Date();
   try {
     const result = await loadCcHours(now, {
@@ -45,10 +59,11 @@ export async function GET() {
         return text || null;
       },
     });
+    hoursCache.set(HOURS_KEY, result);
     console.log(
       `[cc-hours] Status: ${result.hours} specialHours=${result.specialHours?.dateRangeLabel ?? 'none'}`,
     );
-    return NextResponse.json(result);
+    return jsonHours(result, CC_HOURS_CACHE_CONTROL);
   } catch (error) {
     console.error('Error resolving CC hours:', error);
     const fallback = resolveCcHoursStatus({
@@ -57,7 +72,7 @@ export async function GET() {
       menuClosed: false,
       pdfClosed: false,
     });
-    return NextResponse.json(fallback);
+    return jsonHours(fallback, 'no-store');
   }
 }
 
