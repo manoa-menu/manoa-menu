@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 const ccMenu = (dish: string) => [{ name: 'Monday', plateLunch: [dish], grabAndGo: [], specialMessage: '' }];
 
@@ -132,6 +132,203 @@ test('ignores empty weekends and banners a real Hale Aloha weekend failure', asy
   await page.getByRole('tab', { name: 'Hale Aloha', exact: true }).click();
   await expect(page.getByText('Some days couldn’t be loaded')).toBeVisible();
   await expect(page.getByText('Weekday tofu', { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
+async function expectTextStaysAbsent(page: Page, text: string) {
+  const started = Date.now();
+  await expect.poll(async () => {
+    const count = await page.getByText(text, { exact: true }).count();
+    if (count > 0) return 'shown';
+    if (Date.now() - started < 400) return 'waiting';
+    return 'hidden';
+  }).toBe('hidden');
+}
+
+test('omits the leading colon on unlabeled special-hours lines', async ({ page }) => {
+  await page.route('**/api/cc-hours', route => route.fulfill({
+    json: {
+      hours: 'Closed',
+      closedAllDay: true,
+      specialHours: {
+        dateRangeLabel: '12/11/2026 - 12/19/2026',
+        from: '2020-01-01',
+        to: '2035-01-01',
+        blocks: [{
+          daysLabel: 'Monday - Friday',
+          days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
+          hours: [
+            { label: '', timeRange: '07:00 AM - 10:00 AM', closed: false },
+            { label: 'Breakfast', timeRange: '07:30 AM - 10:00 AM', closed: false },
+            { label: 'Thanksgiving : Brunch', timeRange: '10:30 AM - 01:30 PM', closed: false },
+          ],
+        }],
+      },
+    },
+  }));
+  await page.route('**/api/cc-menu?*', route => route.fulfill({ json: [] }));
+  await page.goto('http://127.0.0.1:3000');
+  await expect(page.getByText('07:00 AM - 10:00 AM', { exact: true })).toBeVisible();
+  await expect(page.getByText(': 07:00 AM - 10:00 AM', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Breakfast: 07:30 AM - 10:00 AM', { exact: true })).toBeVisible();
+  await expect(page.getByText('Thanksgiving : Brunch: 10:30 AM - 01:30 PM', { exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: '日本語', exact: true }).click();
+  await expect(page.getByText('特別営業時間', { exact: true })).toBeVisible();
+  await expect(page.getByText('07:00 AM - 10:00 AM', { exact: true })).toBeVisible();
+  await expect(page.getByText(': 07:00 AM - 10:00 AM', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('朝食: 07:30 AM - 10:00 AM', { exact: true })).toBeVisible();
+  await expect(page.getByText('Thanksgiving : ブランチ: 10:30 AM - 01:30 PM', { exact: true })).toBeVisible();
+});
+
+test('keeps Campus Center closed when the language changes', async ({ page }) => {
+  const dishFor = (language: string | null) => ({
+    English: 'Beef Stroganoff',
+    Japanese: 'ビーフストロガノフ',
+    Korean: '비프 스트로가노프',
+    Chinese: '牛肉丝',
+  }[language || 'English'] || 'Beef Stroganoff');
+
+  await page.route('**/api/cc-hours', route => route.fulfill({
+    json: {
+      hours: 'Closed',
+      closedAllDay: true,
+      specialHours: {
+        dateRangeLabel: '12/11/2026 - 12/18/2026',
+        from: '2020-01-01',
+        to: '2035-01-01',
+        blocks: [{
+          daysLabel: 'Sunday - Saturday',
+          days: everyDay,
+          hours: [{ label: 'Closed', timeRange: null, closed: true }],
+        }],
+      },
+    },
+  }));
+  await page.route('**/api/cc-menu?*', route => {
+    const language = new URL(route.request().url()).searchParams.get('language');
+    return route.fulfill({ json: ccMenu(dishFor(language)) });
+  });
+
+  const englishMenu = page.waitForResponse(response => (
+    response.url().includes('/api/cc-menu') && response.url().includes('language=English')
+  ));
+  await page.goto('http://127.0.0.1:3000');
+  await englishMenu;
+  await expect(page.getByText('Closed today', { exact: true })).toBeVisible();
+  await expect(page.getByText('No menu today', { exact: true })).toBeVisible();
+  await expect(page.locator('.MuiTypography-body2').filter({ hasText: /^Closed$/ })).toBeVisible();
+  await expectTextStaysAbsent(page, 'Beef Stroganoff');
+
+  const japaneseMenu = page.waitForResponse(response => (
+    response.url().includes('/api/cc-menu') && response.url().includes('language=Japanese')
+  ));
+  await page.getByRole('tab', { name: '日本語', exact: true }).click();
+  await japaneseMenu;
+  await expect(page.getByRole('heading', { name: 'キャンパスセンターのメニュー' })).toBeVisible();
+  await expect(page.getByText('本日休業', { exact: true })).toBeVisible();
+  await expect(page.getByText('本日のメニューはありません', { exact: true })).toBeVisible();
+  await expect(page.getByText('営業終了', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.locator('.MuiTypography-body2').filter({ hasText: /^休業$/ })).toBeVisible();
+  await expect(page.locator('.MuiTypography-body2').filter({ hasText: /^Closed$/ })).toHaveCount(0);
+  await expect(page.getByText('Closed', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Monday \(/)).toHaveCount(0);
+  await expect(page.getByText('メイン', { exact: true })).toHaveCount(0);
+  await expectTextStaysAbsent(page, 'Beef Stroganoff');
+  await expectTextStaysAbsent(page, 'ビーフストロガノフ');
+
+  const koreanMenu = page.waitForResponse(response => (
+    response.url().includes('/api/cc-menu') && response.url().includes('language=Korean')
+  ));
+  await page.getByRole('tab', { name: '한국어', exact: true }).click();
+  await koreanMenu;
+  await expect(page.getByRole('heading', { name: '캠퍼스 센터 푸드 코트 메뉴' })).toBeVisible();
+  await expect(page.getByText('오늘 휴무', { exact: true })).toBeVisible();
+  await expect(page.getByText('영업 종료', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.locator('.MuiTypography-body2').filter({ hasText: /^휴무$/ })).toBeVisible();
+  await expectTextStaysAbsent(page, 'Beef Stroganoff');
+  await expectTextStaysAbsent(page, '비프 스트로가노프');
+
+  const chineseMenu = page.waitForResponse(response => (
+    response.url().includes('/api/cc-menu') && response.url().includes('language=Chinese')
+  ));
+  await page.getByRole('tab', { name: '中文', exact: true }).click();
+  await chineseMenu;
+  await expect(page.getByRole('heading', { name: '校园中心美食广场 菜单' })).toBeVisible();
+  await expect(page.getByText('今日休息', { exact: true })).toBeVisible();
+  await expect(page.getByText('已打烊', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.locator('.MuiTypography-body2').filter({ hasText: /^休息$/ })).toBeVisible();
+  await expect(page.getByText(/Monday \(/)).toHaveCount(0);
+  await expectTextStaysAbsent(page, 'Beef Stroganoff');
+  await expectTextStaysAbsent(page, '牛肉丝');
+});
+
+test('shows the translated Campus Center menu instead of the previous language', async ({ page }) => {
+  const waiting = new Map<string, Promise<void>>();
+  const releaseLanguage = new Map<string, () => void>();
+  const dishFor = (language: string) => ({
+    English: 'Beef Stroganoff',
+    Japanese: 'ビーフストロガノフ',
+    Korean: '비프 스트로가노프',
+    Chinese: '牛肉丝',
+  }[language] || 'Beef Stroganoff');
+
+  await page.route('**/api/cc-hours', route => route.fulfill({
+    json: { hours: 'Open', closedAllDay: false, specialHours: null },
+  }));
+  await page.route('**/api/cc-menu?*', async route => {
+    const language = new URL(route.request().url()).searchParams.get('language') || 'English';
+    if (language !== 'English') {
+      let gate = waiting.get(language);
+      if (!gate) {
+        gate = new Promise<void>((resolve) => { releaseLanguage.set(language, resolve); });
+        waiting.set(language, gate);
+      }
+      await gate;
+    }
+    await route.fulfill({ json: ccMenu(dishFor(language)) }).catch(() => {});
+  });
+
+  const release = async (language: string) => {
+    await expect.poll(() => releaseLanguage.has(language)).toBe(true);
+    releaseLanguage.get(language)!();
+  };
+
+  await page.goto('http://127.0.0.1:3000');
+  await expect(page.getByText('Beef Stroganoff', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/Monday \(/).filter({ visible: true }).first()).toBeVisible();
+
+  await page.getByRole('tab', { name: '日本語', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'キャンパスセンターのメニュー' })).toBeVisible();
+  await expect(page.getByText('Beef Stroganoff', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Monday \(/)).toHaveCount(0);
+  await expect(page.getByText('メイン', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('ビーフストロガノフ', { exact: true })).toHaveCount(0);
+  await release('Japanese');
+  await expect(page.getByText('ビーフストロガノフ', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/月曜日/).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('メイン', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('Beef Stroganoff', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Monday \(/)).toHaveCount(0);
+
+  await page.getByRole('tab', { name: '한국어', exact: true }).click();
+  await expect(page.getByText('ビーフストロガノフ', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/月曜日/)).toHaveCount(0);
+  await expect(page.getByText('비프 스트로가노프', { exact: true })).toHaveCount(0);
+  await release('Korean');
+  await expect(page.getByText('비프 스트로가노프', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/월요일/).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('주요리', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('Beef Stroganoff', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('tab', { name: '中文', exact: true }).click();
+  await expect(page.getByText('비프 스트로가노프', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('牛肉丝', { exact: true })).toHaveCount(0);
+  await release('Chinese');
+  await expect(page.getByText('牛肉丝', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/星期一/).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('套餐', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText('Beef Stroganoff', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Monday \(/)).toHaveCount(0);
 });
 
 test('explains the English fallback when translations are unavailable', async ({ page }) => {

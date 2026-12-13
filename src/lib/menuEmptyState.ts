@@ -29,6 +29,23 @@ export function ccMenuFailureKind(closedAllDay: boolean): 'closed' | 'unavailabl
   return closedAllDay ? 'closed' : 'unavailable';
 }
 
+export type CcMenuView = 'closed' | 'menu' | 'pending' | 'unavailable';
+
+/**
+ * Closed-all-day stays on the empty state even when the weekly menu has dishes.
+ * A menu fetched for a different language is not ready to show.
+ */
+export function ccMenuView(input: {
+  closedAllDay: boolean;
+  hasMenuForLanguage: boolean;
+  fetching: boolean;
+}): CcMenuView {
+  if (input.closedAllDay) return 'closed';
+  if (input.hasMenuForLanguage) return 'menu';
+  if (input.fetching) return 'pending';
+  return 'unavailable';
+}
+
 function dayIsUnavailable(day: EmptyMenuDay | undefined): boolean {
   return day?.status === 'unavailable';
 }

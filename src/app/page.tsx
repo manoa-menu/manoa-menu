@@ -23,7 +23,7 @@ import {
   isSdxMenuBlank,
   SdxSpecialHours,
 } from '@/lib/sdxSpecialHours';
-import { ccMenuFailureKind, emptyDayHeading, sdxTodayEmptyKind } from '@/lib/menuEmptyState';
+import { ccMenuView, emptyDayHeading, sdxTodayEmptyKind } from '@/lib/menuEmptyState';
 import { getCurrentDayOf } from '@/lib/dateFunctions';
 import { getTranslatedOpenStatus, isCurrentlyOpenStatus } from '@/lib/openHoursStatus';
 import {
@@ -95,14 +95,19 @@ const Page = () => {
 
   const { menuState, setMenuState, language, setLanguage, preferencesReady } = useMenu();
 
-  const [menuNotice, setMenuNotice] = useState<MenuNotice>(null);
+  const [menuNoticeState, setMenuNoticeState] = useState<{
+    requestKey: string;
+    notice: MenuNotice;
+  } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
 
-  const [ccMenu, setCCMenu] = useState<DayMenu[]>([]);
+  const [ccLoaded, setCCLoaded] = useState<{ requestKey: string; menu: DayMenu[] } | null>(null);
   const [gwMenu, setGWMenu] = useState<SdxAPIResponse[]>([]);
   const [haMenu, setHAMenu] = useState<SdxAPIResponse[]>([]);
 
   const requestKey = `${menuState}:${language}:${retryCount}`;
+  const latestRequestKey = useRef(requestKey);
+  const menuNotice = menuNoticeState?.requestKey === requestKey ? menuNoticeState.notice : null;
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [spinnerRequestKey, setSpinnerRequestKey] = useState<string | null>(null);
   const isMenuFetching = !preferencesReady || loadedRequestKey !== requestKey;
@@ -125,6 +130,10 @@ const Page = () => {
       width: activeRect.width,
     });
   }, [activeLocationIndex]);
+
+  useLayoutEffect(() => {
+    latestRequestKey.current = requestKey;
+  }, [requestKey]);
 
   useLayoutEffect(() => {
     updateLocationIndicator();
@@ -242,20 +251,26 @@ const Page = () => {
     const kind = menuState === 'cc' ? 'cc' : 'sdx';
     const query = new URLSearchParams({ language });
     if (kind === 'sdx') query.set('location', menuState);
+    const thisKey = requestKey;
+
+    // A response can resolve after `language` changes and before cleanup
+    // flips `active`. Apply it only when it is still the latest request.
+    const stillCurrent = () => active && latestRequestKey.current === thisKey;
 
     void requestMenu(`/api/${kind}-menu?${query}`, kind, controller.signal)
       .then(result => {
-        if (!active) return;
-        if (result.kind === 'cc') setCCMenu(fixDayNames(result.menu, language));
-        else if (menuState === 'gw') setGWMenu(result.menu);
+        if (!stillCurrent()) return;
+        if (result.kind === 'cc') {
+          setCCLoaded({ requestKey: thisKey, menu: fixDayNames(result.menu, language) });
+        } else if (menuState === 'gw') setGWMenu(result.menu);
         else setHAMenu(result.menu);
-        setMenuNotice(result.notice);
+        setMenuNoticeState({ requestKey: thisKey, notice: result.notice });
       })
       .catch(() => {
-        if (active) setMenuNotice('unavailable');
+        if (stillCurrent()) setMenuNoticeState({ requestKey: thisKey, notice: 'unavailable' });
       })
       .finally(() => {
-        if (active) setLoadedRequestKey(requestKey);
+        if (stillCurrent()) setLoadedRequestKey(thisKey);
       });
     return () => {
       active = false;
@@ -296,16 +311,30 @@ const Page = () => {
     );
   };
 
+  const ccMenuForLanguage = ccLoaded?.requestKey === requestKey ? ccLoaded.menu : null;
+
   const renderMenu = () => {
     switch (menuState) {
-      case 'cc':
-        if (ccMenu === undefined || ccMenu.length === 0) {
-          if (ccMenuFailureKind(ccClosedAllDay) === 'closed') {
-            return renderEmptyDay('closed', locationSpecialHours);
-          }
-          return <h2 className="text-center mt-2">{emptyDayHeading('unavailable', language)}</h2>;
+      case 'cc': {
+        const view = ccMenuView({
+          closedAllDay: ccClosedAllDay,
+          hasMenuForLanguage: Boolean(ccMenuForLanguage?.length),
+          fetching: isMenuFetching,
+        });
+        if (view === 'closed') return renderEmptyDay('closed', locationSpecialHours);
+        if (view === 'menu' && ccMenuForLanguage) {
+          return (
+            <CCMenuList
+              menu={ccMenuForLanguage}
+              language={language}
+              userId={userId}
+              favArr={favArr}
+            />
+          );
         }
-        return <CCMenuList menu={ccMenu} language={language} userId={userId} favArr={favArr} />;
+        if (view === 'pending') return null;
+        return <h2 className="text-center mt-2">{emptyDayHeading('unavailable', language)}</h2>;
+      }
       case 'gw':
         return renderSdxMenu(gwMenu);
       case 'ha':
@@ -518,7 +547,7 @@ const Page = () => {
               px: 1,
             }}
           >
-            {formatSpecialHoursSummary(specialSummary)}
+            {formatSpecialHoursSummary(specialSummary, language)}
           </Typography>
         ) : null}
 
@@ -588,7 +617,7 @@ const Page = () => {
                 {(menuNoticeText[language] ?? menuNoticeText.English)[menuNotice]}
               </Alert>
             )}
-            {menuNotice !== 'unavailable' && renderMenu()}
+            {(menuNotice !== 'unavailable' || (menuState === 'cc' && ccClosedAllDay)) && renderMenu()}
           </Box>
         </Fade>
       </Box>

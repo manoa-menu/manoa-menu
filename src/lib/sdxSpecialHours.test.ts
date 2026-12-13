@@ -189,6 +189,23 @@ describe('parseSdxSpecialHours', () => {
       '07:00 AM - 10:00 AM · 11:00 AM - 02:00 PM',
     );
     assert.equal(formatSpecialHoursSummary({ label: 'Closed', timeRange: null }), 'Closed');
+    assert.equal(formatSpecialHoursSummary({ label: 'Closed', timeRange: null }, 'Japanese'), '休業');
+    assert.equal(formatSpecialHoursSummary({ label: 'Closed', timeRange: null }, 'Korean'), '휴무');
+    assert.equal(formatSpecialHoursSummary({ label: 'Closed', timeRange: null }, 'Chinese'), '休息');
+    assert.equal(
+      formatSpecialHoursSummary(
+        { label: 'Thanksgiving : Brunch', timeRange: '10:30 AM - 01:30 PM' },
+        'English',
+      ),
+      'Thanksgiving : Brunch · 10:30 AM - 01:30 PM',
+    );
+    assert.equal(
+      formatSpecialHoursSummary(
+        { label: 'Thanksgiving : Brunch', timeRange: '10:30 AM - 01:30 PM' },
+        'Japanese',
+      ),
+      'Thanksgiving : ブランチ · 10:30 AM - 01:30 PM',
+    );
   });
 
   it('returns null when no seasonal window matches today', () => {
