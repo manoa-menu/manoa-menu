@@ -20,6 +20,7 @@ import { getCurrentDayOf, getCurrentWeekDates } from '@/lib/dateFunctions';
 import {
   loadFreshSdxMenu,
   sdxFutureMenuPlan,
+  sdxLocationServesDay,
   type FreshSdxMenu,
   type StoredSdxMenu,
 } from '@/lib/sdxMenuFreshness';
@@ -204,6 +205,7 @@ export async function GET(req: NextRequest) {
       today,
       now,
       checkKey: checkKeyFor(day),
+      serviceDay: sdxLocationServesDay(location, day),
       readCached: () => readStoredEnglish(day),
       rememberCheck: (until) => markSdxEnglishMenuChecked(day, locationOption, until),
       fetchLive: () => fetchSdxWithFallbacks(
@@ -279,6 +281,7 @@ export async function GET(req: NextRequest) {
           englishMenu: english.meals,
         };
       } catch (error) {
+        // Empty meals are a successful closed day. unavailable is only a fetch or parse failure.
         console.error(`Error fetching menu for ${day}:`, error);
         return {
           date: day,

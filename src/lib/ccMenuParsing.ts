@@ -30,6 +30,37 @@ export interface ParsedMenuDateRange {
   format: string;
 }
 
+export interface HstDateTime extends DateParts {
+  /** English weekday name in Pacific/Honolulu, e.g. "Wednesday". */
+  weekday: string;
+  /** Minutes since midnight in Pacific/Honolulu. */
+  minutes: number;
+}
+
+export function getHstDateTime(now = new Date()): HstDateTime {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: HST_TIMEZONE,
+    weekday: 'long',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(now);
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+  const hour = Number(value('hour'));
+  const minute = Number(value('minute'));
+  return {
+    year: Number(value('year')),
+    month: Number(value('month')) - 1,
+    day: Number(value('day')),
+    weekday: value('weekday'),
+    minutes: (hour === 24 ? 0 : hour) * 60 + minute,
+  };
+}
+
 export function getTodayInHST(now = new Date()): DateParts {
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: HST_TIMEZONE,
@@ -154,12 +185,26 @@ export function parseMenuDateRange(label: string, today: DateParts): ParsedMenuD
   return parseFlexibleMenuRange(label, today);
 }
 
+const PDF_WEEK_HEADING = /menu\s+for\s+the\s+week\s+of\s+([^\n\r]{0,160})/i;
+
+/** "Menu for the week of November 23 – November 27, 2026" inside extracted PDF text. */
+export function parsePdfWeekHeading(text: string, today: DateParts): ParsedMenuDateRange | null {
+  const match = text.match(PDF_WEEK_HEADING);
+  if (!match) return null;
+  const parsed = parseFlexibleMenuRange(match[1], today);
+  if (!parsed) return null;
+  return { ...parsed, format: 'pdf-heading' };
+}
+
 export function createMenuCandidate(
   label: string,
   href: string,
   today: DateParts,
+  pdfText?: string,
 ): MenuCandidate | null {
-  const dateRange = parseMenuDateRange(label, today) ?? parsePdfFilenameRange(href, today);
+  const dateRange = parseMenuDateRange(label, today)
+    ?? parsePdfFilenameRange(href, today)
+    ?? (pdfText ? parsePdfWeekHeading(pdfText, today) : null);
   if (!dateRange) {
     return null;
   }

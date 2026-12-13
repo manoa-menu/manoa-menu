@@ -6,6 +6,7 @@ import {
   chooseStoredSdxRows,
   loadFreshSdxMenu,
   SDX_LIVE_CHECK_BACKOFF_MS,
+  sdxLocationServesDay,
   sdxFutureMenuPlan,
   sdxLiveCheckDue,
   sdxMealsEqual,
@@ -213,6 +214,7 @@ describe('loadFreshSdxMenu', () => {
     liveCheckAfter?: Date | null;
     now?: Date;
     checkKey?: string;
+    serviceDay?: boolean;
   }) {
     const calls: string[] = [];
     const written: FilteredSodexoMeal[][] = [];
@@ -222,6 +224,7 @@ describe('loadFreshSdxMenu', () => {
       today: TODAY,
       now: options.now ?? MORNING_HST,
       checkKey: options.checkKey,
+      serviceDay: options.serviceDay,
       readCached: async () => ({
         meals: options.cached ?? [],
         liveCheckAfter: options.liveCheckAfter ?? null,
@@ -326,6 +329,76 @@ describe('loadFreshSdxMenu', () => {
       remembered[0].getTime() - MORNING_HST.getTime(),
       SDX_LIVE_CHECK_BACKOFF_MS,
     );
+  });
+
+  it('keeps a non-service empty day empty until the next hourly check', async () => {
+    const key = 'confirmed-empty-weekend';
+    const first = harness({
+      day: '2026-11-29',
+      live: [],
+      checkKey: key,
+      serviceDay: false,
+      now: MORNING_HST,
+    });
+    const empty = await first.promise;
+    assert.deepEqual(empty.meals, []);
+    assert.deepEqual(first.calls, ['fetch', 'remember']);
+    assert.equal(first.remembered[0].toISOString(), sdxMenuNextCheckAt(MORNING_HST).toISOString());
+
+    const second = harness({
+      day: '2026-11-29',
+      live: [],
+      checkKey: key,
+      serviceDay: false,
+      now: new Date(MORNING_HST.getTime() + 20 * 60 * 1000),
+    });
+    const again = await second.promise;
+    assert.deepEqual(again.meals, []);
+    assert.deepEqual(second.calls, []);
+  });
+
+  it('retries a service-day blank reply after 15 minutes', async () => {
+    const key = 'service-day-blank';
+    const first = harness({
+      day: TODAY,
+      live: [],
+      checkKey: key,
+      serviceDay: true,
+      now: MORNING_HST,
+    });
+    assert.deepEqual((await first.promise).meals, []);
+    assert.equal(
+      first.remembered[0].getTime() - MORNING_HST.getTime(),
+      SDX_LIVE_CHECK_BACKOFF_MS,
+    );
+
+    const duringBackoff = harness({
+      day: TODAY,
+      live: [],
+      checkKey: key,
+      serviceDay: true,
+      now: new Date(MORNING_HST.getTime() + 5 * 60 * 1000),
+    });
+    assert.deepEqual((await duringBackoff.promise).meals, []);
+    assert.deepEqual(duringBackoff.calls, []);
+
+    const afterBackoff = harness({
+      day: TODAY,
+      live: [],
+      checkKey: key,
+      serviceDay: true,
+      now: new Date(MORNING_HST.getTime() + SDX_LIVE_CHECK_BACKOFF_MS),
+    });
+    assert.deepEqual((await afterBackoff.promise).meals, []);
+    assert.deepEqual(afterBackoff.calls, ['fetch', 'remember']);
+  });
+
+  it('treats Hale Aloha weekends as service days and Gateway weekends as closed', () => {
+    assert.equal(sdxLocationServesDay('ha', '2026-12-12'), true);
+    assert.equal(sdxLocationServesDay('ha', '2026-12-13'), true);
+    assert.equal(sdxLocationServesDay('gw', '2026-12-12'), false);
+    assert.equal(sdxLocationServesDay('gw', '2026-12-13'), false);
+    assert.equal(sdxLocationServesDay('gw', '2026-12-11'), true);
   });
 
   it('fails a day with no stored menu when Sodexo cannot be reached', async () => {

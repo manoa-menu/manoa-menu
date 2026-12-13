@@ -2,9 +2,6 @@ import { readCcMenuCache } from '@/lib/ccMenuCache';
 import { readUpstream } from '@/lib/upstreamFetch';
 import { isDayMenu } from '@/lib/ccMenuResponse';
 // import axios from 'axios';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
 import jpManualReplace from '@/lib/manualTranslate';
 import { getCCMenu, insertCCMenu, getSdxMenu, insertSdxMenu } from '@/lib/dbActions';
 import { extractCcTranslationPairs } from '@/lib/ccTranslation';
@@ -14,7 +11,7 @@ import { recordAiTokenUsage } from '@/lib/aiTokenUsage';
 import { getAiClient, getAiLogLabel, getAiProvider, selectAiConfig } from '@/lib/aiProvider';
 import { parseCcMenuJson } from '@/lib/ccMenuResponse';
 import { parsePdfWithOpenRouter } from '@/lib/openRouterPdfParse';
-import { installPdfJsDomPolyfills } from '@/lib/pdfJsDomPolyfill';
+import { extractPdfText } from '@/lib/pdfText';
 
 import { MenuResponse, Location, FilteredSodexoMeal, DayMenu, SdxSchemaObject } from '@/types/menuTypes';
 
@@ -669,33 +666,6 @@ async function translateCcStrings(
   language: string,
 ): Promise<string[]> {
   return translateMenuStrings(prompt, strings, language, 'cc_translate_batch');
-}
-
-async function extractPdfText(pdfData: Uint8Array): Promise<string> {
-  installPdfJsDomPolyfills();
-  try {
-    const { PDFParse } = await import('pdf-parse');
-    const workerPath = path.join(
-      process.cwd(),
-      'node_modules',
-      'pdf-parse',
-      'dist',
-      'pdf-parse',
-      'esm',
-      'pdf.worker.mjs',
-    );
-    PDFParse.setWorker(pathToFileURL(workerPath).toString());
-
-    const parser = new PDFParse({ data: pdfData });
-    const textResult = await parser.getText();
-    await parser.destroy();
-
-    console.log(`Extracted ${textResult.text.length} chars from PDF (${textResult.total} pages)`);
-    return textResult.text;
-  } catch (pdfExtractError) {
-    console.warn(`Local PDF extraction failed: ${pdfExtractError}`);
-    return '';
-  }
 }
 
 async function parseCCMenuFromPDF(pdfUrl: string): Promise<MenuResponse> {

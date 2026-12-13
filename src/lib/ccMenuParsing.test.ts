@@ -13,6 +13,7 @@ import {
   normalizePdfHref,
   parseMenuDateRange,
   parsePdfFilenameRange,
+  parsePdfWeekHeading,
 } from './ccMenuParsing';
 import type { DateParts, MenuCandidate } from './ccMenuParsing';
 
@@ -183,6 +184,46 @@ describe('parseMenuDateRange', () => {
     assert.equal(parseMenuDateRange('Campus Center Food Court Menu', julySix2026), null);
     assert.equal(parseMenuDateRange('No dates here at all', julySix2026), null);
     assert.equal(parseMenuDateRange('1 January to 31 January', julySix2026), null);
+    assert.equal(parseMenuDateRange('Feb 30', julySix2026), null);
+  });
+
+  it('accepts a single start date as that Mon-Fri week', () => {
+    const today = { year: 2026, month: 10, day: 24 };
+    const parsed = parseMenuDateRange('Campus Center Food Court Menu Nov 23', today);
+
+    assert.ok(parsed);
+    assert.equal(parsed.format, 'single-month-day');
+    assertDate(parsed.startDate, 2026, 10, 23);
+    assertDate(parsed.endDate, 2026, 10, 27);
+  });
+
+  it('parses a day-month range such as 16 Nov to 20 Nov', () => {
+    const parsed = parseMenuDateRange('16 Nov to 20 Nov', { year: 2026, month: 10, day: 18 });
+
+    assert.ok(parsed);
+    assert.equal(parsed.format, 'day-month');
+    assertDate(parsed.startDate, 2026, 10, 16);
+    assertDate(parsed.endDate, 2026, 10, 20);
+  });
+
+  it('infers a December start seen in January as the previous year', () => {
+    const parsed = parseMenuDateRange(
+      'Campus Center Food Court Menu Dec 29',
+      { year: 2026, month: 0, day: 1 },
+    );
+
+    assert.ok(parsed);
+    assertDate(parsed.startDate, 2025, 11, 29);
+    assertDate(parsed.endDate, 2026, 0, 2);
+  });
+
+  it('infers a January start seen in December as the next year', () => {
+    const parsed = parseMenuDateRange('Jan 5', { year: 2025, month: 11, day: 30 });
+
+    assert.ok(parsed);
+    assert.equal(parsed.format, 'single-month-day');
+    assertDate(parsed.startDate, 2026, 0, 5);
+    assertDate(parsed.endDate, 2026, 0, 9);
   });
 });
 
@@ -204,6 +245,22 @@ describe('parsePdfFilenameRange', () => {
       parsePdfFilenameRange('/web/en-us/media/menu_tcm17-89982.pdf', julySix2026),
       null,
     );
+    assert.equal(
+      parsePdfFilenameRange('/web/en-us/media/snack%20box%20menu_tcm17-97371.pdf', julySix2026),
+      null,
+    );
+  });
+
+  it('reads a 26-1116 filename as that Mon-Fri week', () => {
+    const parsed = parsePdfFilenameRange(
+      '/web/en-us/media/26-1116%20snack%20box%20menu_tcm17-97371.pdf',
+      { year: 2026, month: 10, day: 18 },
+    );
+
+    assert.ok(parsed);
+    assert.equal(parsed.format, 'filename');
+    assertDate(parsed.startDate, 2026, 10, 16);
+    assertDate(parsed.endDate, 2026, 10, 20);
   });
 });
 
@@ -485,5 +542,54 @@ describe('createMenuCandidate', () => {
       createMenuCandidate('Hours of operation', '/web/en-us/media/menu_tcm17-89982.pdf', julySix2026),
       null,
     );
+  });
+
+  it('uses a single start-date label when the PDF filename has no date', () => {
+    const today = { year: 2026, month: 10, day: 22 };
+    const candidate = createMenuCandidate(
+      'Campus Center Food Court Menu Nov 23',
+      '/web/en-us/media/snack%20box%20menu_tcm17-97371.pdf',
+      today,
+    );
+
+    assert.ok(candidate);
+    assertDate(candidate.startDate, 2026, 10, 23);
+    assertDate(candidate.endDate, 2026, 10, 27);
+    assert.equal(findCurrentWeekMenu([candidate], today)?.href, candidate.href);
+    assert.equal(
+      findCurrentWeekMenu([candidate], { year: 2026, month: 10, day: 27 })?.href,
+      candidate.href,
+    );
+  });
+});
+
+describe('parsePdfWeekHeading', () => {
+  it('reads the week heading inside PDF text', () => {
+    const text = [
+      'Campus Center Food Court',
+      'Menu for the week of November 23 – November 27, 2026',
+      'CLOSED FOR THANKSGIVING THURSDAY 11/26 & FRIDAY 11/27',
+    ].join('\n');
+    const parsed = parsePdfWeekHeading(text, { year: 2026, month: 10, day: 22 });
+
+    assert.ok(parsed);
+    assert.equal(parsed.format, 'pdf-heading');
+    assertDate(parsed.startDate, 2026, 10, 23);
+    assertDate(parsed.endDate, 2026, 10, 27);
+  });
+
+  it('fills a candidate when the label and filename have no date', () => {
+    const today = { year: 2026, month: 10, day: 24 };
+    const candidate = createMenuCandidate(
+      'Campus Center Food Court Menu',
+      '/web/en-us/media/snack%20box%20menu_tcm17-97371.pdf',
+      today,
+      'Menu for the week of November 23 – November 27, 2026',
+    );
+
+    assert.ok(candidate);
+    assertDate(candidate.startDate, 2026, 10, 23);
+    assertDate(candidate.endDate, 2026, 10, 27);
+    assert.equal(findCurrentWeekMenu([candidate], today)?.href, candidate.href);
   });
 });

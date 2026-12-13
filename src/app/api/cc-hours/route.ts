@@ -1,69 +1,78 @@
 import { NextResponse } from 'next/server';
-// import { scrapeCCHours } from '@/lib/scrapeCCUrl';
 
-// const CC_URL = 'https://uhm.sodexomyway.com/en-us/locations/campus-center-food-court';
+import { loadCcHours, resolveCcHoursStatus, type CcHoursResult } from '@/lib/ccHours';
+import { readCcMenuCache } from '@/lib/ccMenuCache';
+import { getTodayInHST } from '@/lib/ccMenuParsing';
+import { CC_HOURS_CACHE_CONTROL, createExpiringCache, storeResolvedPdfText } from '@/lib/expiringCache';
+import { extractPdfText } from '@/lib/pdfText';
+import { selectCurrentWeekMenu } from '@/lib/scrapeCCUrl';
+import { fetchUpstreamText, readUpstream } from '@/lib/upstreamFetch';
+import type { DayMenu } from '@/types/menuTypes';
 
-function getCCHoursStatusHST(now: Date = new Date()): 'Open' | 'Closed' {
-  const dateFormatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Pacific/Honolulu',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
+const CC_URL = 'https://uhm.sodexomyway.com/en-us/locations/campus-center-food-court';
+const PDF_TEXT_TTL_MS = 30 * 60 * 1000;
+const HOURS_TTL_MS = 60 * 1000;
+const HOURS_KEY = 'cc';
+
+const pdfTextCache = createExpiringCache<Promise<string>>(PDF_TEXT_TTL_MS);
+const hoursCache = createExpiringCache<CcHoursResult>(HOURS_TTL_MS);
+
+function readPdfText(href: string): Promise<string> {
+  const cached = pdfTextCache.get(href);
+  if (cached) return cached;
+  const pending = readUpstream(
+    href,
+    async (response) => new Uint8Array(await response.arrayBuffer()),
+  ).then(async (bytes) => {
+    const header = new TextDecoder().decode(bytes.slice(0, 5));
+    if (header !== '%PDF-') return storeResolvedPdfText(pdfTextCache, href, '');
+    const text = await extractPdfText(bytes);
+    return storeResolvedPdfText(pdfTextCache, href, text);
+  }).catch((error: unknown) => {
+    pdfTextCache.delete(href);
+    throw error;
   });
+  pdfTextCache.set(href, pending);
+  return pending;
+}
 
-  const hstDate = dateFormatter.format(now);
-  // Temporary closure window in HST (inclusive)
-  if (hstDate >= '2026-03-14' && hstDate <= '2026-03-22') {
-    return 'Closed';
-  }
-
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Pacific/Honolulu',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-
-  const parts = formatter.formatToParts(now);
-  const weekday = parts.find((p) => p.type === 'weekday')?.value;
-  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '-1');
-  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '-1');
-
-  const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday ?? '');
-  const minutesSinceMidnight = (hour * 60) + minute;
-  const openStart = 7 * 60; // 07:00 HST
-  const openEnd = 14 * 60; // 14:00 HST
-  const isWithinHours = minutesSinceMidnight >= openStart && minutesSinceMidnight < openEnd;
-
-  return isWeekday && isWithinHours ? 'Open' : 'Closed';
+function jsonHours(body: CcHoursResult, cacheControl: string) {
+  return NextResponse.json(body, { headers: { 'Cache-Control': cacheControl } });
 }
 
 export async function GET() {
+  const cached = hoursCache.get(HOURS_KEY);
+  if (cached) return jsonHours(cached, CC_HOURS_CACHE_CONTROL);
+
+  const now = new Date();
   try {
-    // Temporary override: do not scrape live CC hours API.
-    // const hours = await scrapeCCHours(CC_URL);
-    // return NextResponse.json({ hours: hours ?? null });
-
-    const hstNow = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Pacific/Honolulu',
-      weekday: 'short',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-      timeZoneName: 'short',
-    }).format(new Date());
-
-    const hours = getCCHoursStatusHST();
-    console.log(`[cc-hours] Current HST time: ${hstNow} | Status: ${hours}`);
-    return NextResponse.json({ hours });
+    const result = await loadCcHours(now, {
+      fetchPage: () => fetchUpstreamText(CC_URL),
+      readMenu: async (weekOf) => {
+        const row = await readCcMenuCache(weekOf, 'English');
+        return row ? row.menu as unknown as DayMenu[] : null;
+      },
+      readClosurePdf: async (html) => {
+        const menu = await selectCurrentWeekMenu(html, getTodayInHST(now), readPdfText);
+        if (!menu) return null;
+        const text = await readPdfText(menu.href);
+        return text || null;
+      },
+    });
+    hoursCache.set(HOURS_KEY, result);
+    console.log(
+      `[cc-hours] Status: ${result.hours} specialHours=${result.specialHours?.dateRangeLabel ?? 'none'}`,
+    );
+    return jsonHours(result, CC_HOURS_CACHE_CONTROL);
   } catch (error) {
-    console.error('Error scraping CC hours:', error);
-    return NextResponse.json({ hours: null });
+    console.error('Error resolving CC hours:', error);
+    const fallback = resolveCcHoursStatus({
+      now,
+      seasonal: [],
+      menuClosed: false,
+      pdfClosed: false,
+    });
+    return jsonHours(fallback, 'no-store');
   }
 }
 

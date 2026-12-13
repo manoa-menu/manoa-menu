@@ -6,6 +6,21 @@ import { validCalendarDate } from './menuDateRange';
 
 export type MenuNotice = 'unavailable' | 'english-fallback' | 'partial' | null;
 
+/**
+ * `unavailable` is only set when the upstream fetch or parse failed.
+ * An empty non-service day does not use that status, so Hale Aloha weekend
+ * outages still count.
+ */
+export function sdxDayCountsAsLoadFailure(day: { status?: string }): boolean {
+  return day.status === 'unavailable';
+}
+
+export function noticeForSdxWeek(menu: SdxAPIResponse[]): MenuNotice {
+  if (menu.some((day) => sdxDayCountsAsLoadFailure(day))) return 'partial';
+  if (menu.some((day) => day.status === 'english-fallback')) return 'english-fallback';
+  return null;
+}
+
 export function validateSdxWeek(value: unknown): SdxAPIResponse[] {
   if (!Array.isArray(value)) throw new Error('Invalid weekly menu response');
   const seen = new Set<string>();
@@ -29,8 +44,7 @@ export async function requestMenu(url: string, kind: 'cc' | 'sdx', signal: Abort
         notice: response.headers.get('X-Menu-Language') === 'English' ? 'english-fallback' as const : null };
     }
     const menu = validateSdxWeek(data);
-    const notice: MenuNotice = menu.some(day => day.status === 'unavailable') ? 'partial'
-      : menu.some(day => day.status === 'english-fallback') ? 'english-fallback' : null;
+    const notice = noticeForSdxWeek(menu);
     return { kind: 'sdx' as const, menu, notice };
   }, { signal }, { timeoutMs: 185_000, attempts: 2 });
 }

@@ -13,18 +13,18 @@ const formatUtcDate = (date: Date): string => {
   return `${yyyy}-${mm}-${dd}`;
 };
 
-export const getCurrentWeekOf = (): string => getCurrentWeekDates()[0];
+export const getCurrentWeekOf = (now = new Date()): string => getCurrentWeekDates(now)[0];
 
-export const getNextWeekOf = (): string => {
-  const sunday = utcNoonFromIsoDate(getCurrentWeekDates()[0]);
+export const getNextWeekOf = (now = new Date()): string => {
+  const sunday = utcNoonFromIsoDate(getCurrentWeekDates(now)[0]);
   sunday.setUTCDate(sunday.getUTCDate() + 7);
   return formatUtcDate(sunday);
 };
 
-export const getCurrentDayOf = (): string => formatDateParts(getTodayInHST());
+export const getCurrentDayOf = (now = new Date()): string => formatDateParts(getTodayInHST(now));
 
-export const getCurrentWeekDates = (): string[] => {
-  const todayIso = getCurrentDayOf();
+export const getCurrentWeekDates = (now = new Date()): string[] => {
+  const todayIso = getCurrentDayOf(now);
   const today = utcNoonFromIsoDate(todayIso);
   const dayOfWeek = today.getUTCDay();
 
