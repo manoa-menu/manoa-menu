@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { ccMenuFailureKind, emptyDayHeading, sdxTodayEmptyKind } from './menuEmptyState';
+import {
+  ccMenuFailureKind, ccMenuView, emptyDayHeading, sdxTodayEmptyKind,
+} from './menuEmptyState';
 
 const lunch = {
   groups: [{ name: 'Grill', items: [{ formalName: 'Tofu' }] }],
@@ -39,6 +41,37 @@ describe('sdxTodayEmptyKind', () => {
   it('shows Closed today only when Campus Center is closed all day', () => {
     assert.equal(ccMenuFailureKind(true), 'closed');
     assert.equal(ccMenuFailureKind(false), 'unavailable');
+  });
+
+  it('keeps a closed Campus Center day closed when a weekly menu is already loaded', () => {
+    assert.equal(ccMenuView({
+      closedAllDay: true,
+      hasMenuForLanguage: true,
+      fetching: false,
+    }), 'closed');
+    assert.equal(ccMenuView({
+      closedAllDay: true,
+      hasMenuForLanguage: false,
+      fetching: true,
+    }), 'closed');
+  });
+
+  it('does not treat another language\'s Campus Center menu as ready', () => {
+    assert.equal(ccMenuView({
+      closedAllDay: false,
+      hasMenuForLanguage: false,
+      fetching: true,
+    }), 'pending');
+    assert.equal(ccMenuView({
+      closedAllDay: false,
+      hasMenuForLanguage: true,
+      fetching: false,
+    }), 'menu');
+    assert.equal(ccMenuView({
+      closedAllDay: false,
+      hasMenuForLanguage: false,
+      fetching: false,
+    }), 'unavailable');
   });
 
   it('hides the empty state when today has a menu', () => {

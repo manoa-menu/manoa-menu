@@ -1,4 +1,5 @@
 import { getHstDateTime, DateParts } from '@/lib/ccMenuParsing';
+import { translateSpecialHourLabel } from '@/lib/sdxSpecialHoursCopy';
 
 export interface SdxTimeOfDay {
   hour: string;
@@ -399,9 +400,11 @@ export function describeTodaySpecialHours(
 
 export function formatSpecialHoursSummary(
   summary: { label: string; timeRange: string | null },
+  language = 'English',
 ): string {
-  if (summary.label && summary.timeRange) return `${summary.label} · ${summary.timeRange}`;
-  return summary.timeRange || summary.label;
+  const label = translateSpecialHourLabel(summary.label, language);
+  if (label && summary.timeRange) return `${label} · ${summary.timeRange}`;
+  return summary.timeRange || label;
 }
 
 /**
